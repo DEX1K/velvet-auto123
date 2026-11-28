@@ -3,7 +3,6 @@ using OpenQA.Selenium.Chrome;
 using OpenQA.Selenium.Support.UI;
 using System;
 using System.Collections.Concurrent;
-using System.IO;
 using System.Net.Http;
 using System.Text;
 using System.Text.Json;
@@ -27,7 +26,6 @@ namespace VelvetVpnAutomator
 
         // per-user: у каждого свой флаг, чтобы не блокировать друг друга
         private static readonly ConcurrentDictionary<long, bool> _runningUsers = new();
-        private static readonly object _fileLock = new object();
 
         static async Task Main()
         {
@@ -441,16 +439,6 @@ namespace VelvetVpnAutomator
                     throw new Exception("Ссылка не найдена");
 
                 Console.WriteLine($"[{chatId}] ✅ {finalLink}");
-
-                // Save to file (with lock)
-                try
-                {
-                    lock (_fileLock)
-                    {
-                        File.AppendAllText("accounts.txt", $"{email}:{finalLink}\n");
-                    }
-                }
-                catch { }
 
                 // 14: Send result with HAPP/INCY buttons (домен velvetproxy.app)
                 var happUrl = $"https://k.velvetproxy.app/keys/r?app=happ&k={Uri.EscapeDataString($"happ://add/{finalLink}")}";
