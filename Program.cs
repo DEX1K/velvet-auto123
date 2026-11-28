@@ -28,7 +28,7 @@ namespace VelvetVpnAutomator
 
         private static readonly HttpClient _http = new HttpClient();
         
-        // Флаги блокировки для каждого пользователя отдельно
+        // Блокировка запуска для каждого пользователя отдельно
         private static readonly ConcurrentDictionary<long, bool> _runningUsers = new();
         
         // Хранилища для капчи (у каждого пользователя свои)
@@ -176,7 +176,8 @@ namespace VelvetVpnAutomator
         // ================= ОСНОВНАЯ ЛОГИКА =================
         static async Task RunAutomationAsync(ITelegramBotClient bot, long chatId, int statusMsgId, CancellationToken ct)
         {
-            var tempMail = new TempMailPortalClient();
+            // ИСПОЛЬЗУЕМ DUSTMAIL
+            var tempMail = new DustMailClient();
 
             await EditStatus(bot, chatId, statusMsgId, "📧 [1] Создание почты...", ct);
             var (email, token) = await tempMail.CreateInboxAsync();
@@ -583,7 +584,7 @@ namespace VelvetVpnAutomator
                 Console.WriteLine($"[{chatId}] Финальная ссылка: {finalLink}");
                 Console.Out.Flush();
 
-                // Ссылки для импорта заменены на velvetproxy.app
+                // Ссылки для импорта на домене velvetproxy.app
                 var happRedirectUrl = $"https://k.velvetproxy.app/keys/r?app=happ&k={Uri.EscapeDataString($"happ://add/{finalLink}")}";
                 var incyRedirectUrl = $"https://k.velvetproxy.app/keys/r?app=incy&k={Uri.EscapeDataString($"incy://add/{finalLink}")}";
 
@@ -704,7 +705,6 @@ namespace VelvetVpnAutomator
                 Console.WriteLine($"[{chatId}] [КАПЧА] Фото отправлено. Ждём ответ...");
                 Console.Out.Flush();
 
-                // Очищаем старые ответы и ставим флаг ожидания для этого пользователя
                 _captchaAnswers.TryRemove(chatId, out _);
                 _captchaWaiting[chatId] = true;
 
@@ -820,82 +820,88 @@ namespace VelvetVpnAutomator
         }
     }
 
-    // ================= TEMPMAIL =================
-        // ================= MAIL.TM (Замена TempMailPortal) =================
-    public class TempMailPortalClient
+    // ================= DUSTMAIL API CLIENT =================
+    public class DustMailClient
     {
-        private readonly HttpClient _http = new HttpClient();
-        private const string BaseUrl = "https://api.mail.tm";
+        private readonly HttpClient _http;
+        private const string BaseUrl = "https://api.dustmail.net/v1";
 
-        public TempMailPortalClient()
+        public DustMailClient()
         {
-            _http.DefaultRequestHeaders.Add("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)");
+            _http = new HttpClient();
+            
+            // Берем ключ из переменных окружения (для Railway)
+            string apiKey = Environment.GetEnvironmentVariable("DUSTMAIL_API_KEY") 
+                ?? throw new InvalidOperationException("Переменная DUSTMAIL_API_KEY не задана");
+                
+            _http.DefaultRequestHeaders.Add("Authorization", $"Bearer {apiKey}");
+            _http.DefaultRequestHeaders.Add("User-Agent", "VelvetBot/1.0");
         }
 
         public async Task<(string email, string token)> CreateInboxAsync()
         {
-            // 1. Получаем список доступных доменов Mail.tm
-            var domResp = await _http.GetAsync($"{BaseUrl}/domains");
-            domResp.EnsureSuccessStatusCode();
-            var domJson = await domResp.Content.ReadAsStringAsync();
-            using var domDoc = JsonDocument.Parse(domJson);
-            var domain = domDoc.RootElement.GetProperty("hydra:member")[0].GetProperty("domain").GetString();
-
-            // 2. Генерируем случайный логин и пароль
-            var username = Guid.NewGuid().ToString("N").Substring(0, 10);
-            var email = $"{username}@{domain}";
-            var password = Guid.NewGuid().ToString("N");
-
-            // 3. Создаем аккаунт
-            var accData = new { address = email, password = password };
-            var accContent = new StringContent(JsonSerializer.Serialize(accData), Encoding.UTF8, "application/json");
-            var accResp = await _http.PostAsync($"{BaseUrl}/accounts", accContent);
-            accResp.EnsureSuccessStatusCode();
-
-            // 4. Получаем токен авторизации
-            var tokenData = new { address = email, password = password };
-            var tokenContent = new StringContent(JsonSerializer.Serialize(tokenData), Encoding.UTF8, "application/json");
-            var tokenResp = await _http.PostAsync($"{BaseUrl}/token", tokenContent);
-            tokenResp.EnsureSuccessStatusCode();
+            var response = await _http.PostAsync($"{BaseUrl}/inbox", null);
             
-            var tokenJson = await tokenResp.Content.ReadAsStringAsync();
-            using var tokenDoc = JsonDocument.Parse(tokenJson);
-            var token = tokenDoc.RootElement.GetProperty("token").GetString();
+            if (!response.IsSuccessStatusCode)
+            {
+                var err = await response.Content.ReadAsStringAsync();
+                throw new Exception($"Ошибка создания ящика DustMail: {response.StatusCode}. {err}");
+            }
 
-            return (email, token!);
+            var json = await response.Content.ReadAsStringAsync();
+            using var doc = JsonDocument.Parse(json);
+            
+            string email = doc.RootElement.TryGetProperty("email", out var e) ? e.GetString()! 
+                         : doc.RootElement.TryGetProperty("address", out var a) ? a.GetString()! 
+                         : throw new Exception("Не удалось найти email в ответе DustMail");
+
+            string token = doc.RootElement.TryGetProperty("id", out var i) ? i.GetString()! 
+                         : doc.RootElement.TryGetProperty("token", out var t) ? t.GetString()! 
+                         : throw new Exception("Не удалось найти id/token в ответе DustMail");
+
+            return (email, token);
         }
 
         public async Task<List<TempMailMessage>> GetMessagesAsync(string token)
         {
-            _http.DefaultRequestHeaders.Authorization = new("Bearer", token);
-            var resp = await _http.GetAsync($"{BaseUrl}/messages");
-            if (!resp.IsSuccessStatusCode) return new List<TempMailMessage>();
+            var response = await _http.GetAsync($"{BaseUrl}/inbox/{token}/messages");
+            if (!response.IsSuccessStatusCode) return new List<TempMailMessage>();
 
-            var json = await resp.Content.ReadAsStringAsync();
+            var json = await response.Content.ReadAsStringAsync();
             using var doc = JsonDocument.Parse(json);
             
-            return doc.RootElement.GetProperty("hydra:member").EnumerateArray().Select(m => new TempMailMessage
+            var messages = new List<TempMailMessage>();
+            
+            JsonElement array;
+            if (doc.RootElement.ValueKind == JsonValueKind.Array)
+                array = doc.RootElement;
+            else if (doc.RootElement.TryGetProperty("messages", out var mArr))
+                array = mArr;
+            else
+                return messages;
+
+            foreach (var m in array.EnumerateArray())
             {
-                Id = m.GetProperty("id").GetString() ?? "",
-                From = m.TryGetProperty("from", out var f) ? f.GetProperty("address").GetString() ?? "" : ""
-            }).ToList();
+                messages.Add(new TempMailMessage
+                {
+                    Id = m.TryGetProperty("id", out var id) ? id.GetString() ?? "" : "",
+                    From = m.TryGetProperty("from", out var f) ? f.GetString() ?? "" : ""
+                });
+            }
+            return messages;
         }
 
         public async Task<string> GetMessageContentAsync(string token, string messageId)
         {
-            _http.DefaultRequestHeaders.Authorization = new("Bearer", token);
-            var resp = await _http.GetAsync($"{BaseUrl}/messages/{messageId}");
-            if (!resp.IsSuccessStatusCode) return "";
+            var response = await _http.GetAsync($"{BaseUrl}/inbox/{token}/messages/{messageId}");
+            if (!response.IsSuccessStatusCode) return "";
 
-            var json = await resp.Content.ReadAsStringAsync();
+            var json = await response.Content.ReadAsStringAsync();
             using var doc = JsonDocument.Parse(json);
             
-            // У Mail.tm текст письма может быть в html (как массив строк) или text
-            if (doc.RootElement.TryGetProperty("html", out var h) && h.ValueKind == JsonValueKind.Array)
-            {
-                return string.Join(" ", h.EnumerateArray().Select(x => x.GetString()));
-            }
-            return doc.RootElement.TryGetProperty("text", out var t) ? t.GetString() ?? "" : "";
+            return doc.RootElement.TryGetProperty("text", out var t) ? t.GetString() ?? "" :
+                   doc.RootElement.TryGetProperty("html", out var h) ? h.GetString() ?? "" :
+                   doc.RootElement.TryGetProperty("body", out var b) ? b.GetString() ?? "" : "";
         }
     }
 
