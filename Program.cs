@@ -195,9 +195,6 @@ namespace VelvetVpnAutomator
             options.AddArgument($"--user-data-dir=/tmp/chrome-profile-{Guid.NewGuid()}");
             options.AddArgument("--lang=ru-RU");
             options.AddArgument("--accept-lang=ru-RU,ru");
-            
-            // МГНОВЕННАЯ ЗАГРУЗКА САЙТА (без Navigate.GoToUrl)
-            options.AddArgument("https://velvetproxy.app/auth/email");
 
             var service = ChromeDriverService.CreateDefaultService();
             service.HideCommandPromptWindow = true;
@@ -205,9 +202,9 @@ namespace VelvetVpnAutomator
 
             using var driver = new ChromeDriver(service, options, TimeSpan.FromSeconds(60));
             
-            // НАСТРАИВАЕМ СВЕРХБЫСТРЫЙ ОПРОС ДОМА (каждые 100 мс)
+            // ОПРОС КАЖДЫЕ 300 МС (оптимально для стабильности)
             var wait = new WebDriverWait(driver, TimeSpan.FromSeconds(30));
-            wait.PollingInterval = TimeSpan.FromMilliseconds(100);
+            wait.PollingInterval = TimeSpan.FromMilliseconds(300);
 
             try
             {
@@ -215,7 +212,8 @@ namespace VelvetVpnAutomator
                 Console.WriteLine($"[{chatId}] Email: {email}");
 
                 // ======== ШАГ 1. РЕГИСТРАЦИЯ ========
-                await EditStatus(bot, chatId, statusMsgId, "📝 [2] Ожидание загрузки...", ct);
+                await EditStatus(bot, chatId, statusMsgId, "📝 [2] Открытие страницы...", ct);
+                driver.Navigate().GoToUrl("https://velvetproxy.app/auth/email"); // ВОЗВРАЩЕНО
                 wait.Until(d => d.FindElement(By.CssSelector("input[type='email']")));
 
                 await EditStatus(bot, chatId, statusMsgId, "🖼 [3] Решение капчи...", ct);
@@ -261,7 +259,7 @@ namespace VelvetVpnAutomator
                 bool onConfirmPage = false;
                 for (int attempt = 0; attempt < 15; attempt++)
                 {
-                    Thread.Sleep(200);
+                    Thread.Sleep(300);
                     if (driver.Url.Contains("/auth/email-confirm")) { onConfirmPage = true; break; }
                     if (CaptchaPresent(driver))
                     {
@@ -284,10 +282,10 @@ namespace VelvetVpnAutomator
                 if (otpInput == null) throw new Exception("Поле OTP не найдено");
 
                 string? otp = null;
-                // УСКОРЕНО ДО 150 МС
+                // УСКОРЕНО ДО 200 МС
                 for (int attempt = 0; attempt < 100; attempt++)
                 {
-                    await Task.Delay(150, ct); 
+                    await Task.Delay(200, ct); 
                     var messages = await tempMail.GetMessagesAsync(token);
                     if (messages.Count > 0)
                     {
@@ -334,7 +332,7 @@ namespace VelvetVpnAutomator
                 }
                 catch { try { otpInput.Clear(); otpInput.SendKeys(otp); } catch { } }
 
-                // ПРОБУЕМ ОТПРАВИТЬ ФОРМУ ЧЕРЕЗ ENTER (ЭТО БЫСТРЕЕ, ЧЕМ ИСКАТЬ КНОПКУ)
+                // ПРОБУЕМ ОТПРАВИТЬ ФОРМУ ЧЕРЕЗ ENTER
                 try { otpInput.SendKeys(Keys.Enter); } catch { }
 
                 wait.Until(d => d.Url.Contains("/lk/welcome") || d.Url.Contains("/lk/list"));
@@ -504,7 +502,7 @@ namespace VelvetVpnAutomator
                 IWebElement? captchaFrame = null;
                 for (int i = 0; i < 20; i++)
                 {
-                    Thread.Sleep(100); 
+                    Thread.Sleep(200); 
                     var iframes = driver.FindElements(By.TagName("iframe"));
                     foreach (var f in iframes)
                     {
@@ -525,7 +523,7 @@ namespace VelvetVpnAutomator
                 { 
                     driver.SwitchTo().Frame(captchaFrame);
                     var innerWait = new WebDriverWait(driver, TimeSpan.FromSeconds(10));
-                    innerWait.PollingInterval = TimeSpan.FromMilliseconds(100);
+                    innerWait.PollingInterval = TimeSpan.FromMilliseconds(200);
                     innerWait.Until(d => {
                         try { return d.FindElement(By.TagName("img")).Displayed; } catch { return false; }
                     });
@@ -533,7 +531,7 @@ namespace VelvetVpnAutomator
                 } 
                 catch { driver.SwitchTo().DefaultContent(); }
                 
-                try { ((IJavaScriptExecutor)driver).ExecuteScript("arguments[0].scrollIntoView({block: 'center'});", captchaFrame); Thread.Sleep(100); } catch { }
+                try { ((IJavaScriptExecutor)driver).ExecuteScript("arguments[0].scrollIntoView({block: 'center'});", captchaFrame); Thread.Sleep(200); } catch { }
 
                 byte[] screenshotBytes;
                 try { screenshotBytes = ((ITakesScreenshot)captchaFrame).GetScreenshot().AsByteArray; }
@@ -551,7 +549,7 @@ namespace VelvetVpnAutomator
                 _captchaWaiting[chatId] = true;
 
                 var deadline = DateTime.UtcNow.AddMinutes(5);
-                while (!_captchaAnswers.ContainsKey(chatId) && DateTime.UtcNow < deadline) await Task.Delay(100);
+                while (!_captchaAnswers.ContainsKey(chatId) && DateTime.UtcNow < deadline) await Task.Delay(150);
 
                 _captchaWaiting.TryRemove(chatId, out _);
                 try { await bot.DeleteMessageAsync(chatId, photoMsg.MessageId, cancellationToken: ct); } catch { }
@@ -579,7 +577,7 @@ namespace VelvetVpnAutomator
                     ", answer);
                 }
                 catch { }
-                Thread.Sleep(100);
+                Thread.Sleep(200);
 
                 var buttonSelectors = new[] { "button[data-testid='submit']", "button.CaptchaButton", "button[type='submit']", "button.AdvancedCaptcha_submit" };
                 foreach (var sel in buttonSelectors)
@@ -595,7 +593,7 @@ namespace VelvetVpnAutomator
 
                 for (int i = 0; i < 30; i++)
                 {
-                    Thread.Sleep(100);
+                    Thread.Sleep(200);
                     if (!CaptchaPresent(driver)) return;
                 }
             }
