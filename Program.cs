@@ -276,7 +276,8 @@ namespace VelvetVpnAutomator
                 });
 
                 string? otp = null;
-                for (int attempt = 0; attempt < 30; attempt++)
+                // ЖДЕМ РОВНО 25 СЕКУНД
+                for (int attempt = 0; attempt < 25; attempt++)
                 {
                     await Task.Delay(1000, ct); 
                     var messages = await tempMail.GetMessagesAsync(token);
@@ -289,7 +290,12 @@ namespace VelvetVpnAutomator
                             break;
                         }
 
-                        var body = await tempMail.GetMessageContentAsync(token, msg.Id);
+                        var body = msg.Text + " " + msg.Html;
+                        if (string.IsNullOrEmpty(body.Trim())) 
+                        {
+                            body = await tempMail.GetMessageContentAsync(token, msg.Id);
+                        }
+
                         var cleaned = body.Replace("\n", " ").Replace("\r", " ").Replace("\t", " ");
                         var matches = Regex.Matches(cleaned, @"\b(\d{6})\b");
                         foreach (Match m in matches)
@@ -300,7 +306,8 @@ namespace VelvetVpnAutomator
                         if (!string.IsNullOrEmpty(otp)) break;
                     }
                 }
-                if (string.IsNullOrEmpty(otp)) throw new Exception("OTP не получен");
+                
+                if (string.IsNullOrEmpty(otp)) throw new Exception("OTP не получен (превышено время ожидания)");
 
                 try
                 {
@@ -344,7 +351,6 @@ namespace VelvetVpnAutomator
                         {
                             if (CaptchaPresent(driver)) { await SolveCaptchaIfPresent(bot, chatId, driver, ct); }
 
-                            // НАДЕЖНЫЙ КЛИК ЧЕРЕЗ JS (ищем кнопку по тексту)
                             bool clicked = (bool)((IJavaScriptExecutor)driver).ExecuteScript(@"
                                 var elements = document.querySelectorAll('button, a, div');
                                 for (var i = 0; i < elements.length; i++) {
@@ -358,7 +364,6 @@ namespace VelvetVpnAutomator
 
                             if (!clicked) { trialActivated = true; break; }
 
-                            // Ждем либо смены URL, либо появления капчи
                             wait.Until(d => d.Url.Contains("/lk/list") || CaptchaPresent(d) || !d.PageSource.Contains("Начать пробную подписку"));
                             
                             if (CaptchaPresent(driver)) 
@@ -375,70 +380,39 @@ namespace VelvetVpnAutomator
                 // ======== ШАГ 3. ПОДПИСКА И НАСТРОЙКА ========
                 await EditStatus(bot, chatId, statusMsgId, "🔗 [9] Получение ключа...", ct);
                 driver.Navigate().GoToUrl("https://velvetproxy.app/lk/list");
-                Thread.Sleep(2000); // Даем странице время отрисоваться
+                Thread.Sleep(2000); 
                 
-                // Ждем загрузки списка подписок (ищем ссылку, ведущую на подписку)
-                IWebElement? subLink = null;
-                try
-                {
-                    subLink = wait.Until(d => {
-                        try {
-                            var el = d.FindElement(By.CssSelector("a[href*='/lk/subscription/']"));
-                            if (el.Displayed) return el;
-                        } catch {}
-                        return null;
-                    });
-                }
-                catch (WebDriverTimeoutException)
-                {
-                    var screenshot = ((ITakesScreenshot)driver).GetScreenshot();
-                    using (var ms = new MemoryStream(screenshot.AsByteArray))
-                    {
-                        await bot.SendPhotoAsync(chatId, new InputFileStream(ms, "error_list.png"), caption: "❌ Не удалось найти ссылку на подписку на странице /lk/list. Вот как выглядит страница:", cancellationToken: ct);
-                    }
-                    throw new Exception("Не найдена подписка на странице /lk/list (таймаут).");
-                }
+                IWebElement? subLink = wait.Until(d => {
+                    try {
+                        var el = d.FindElement(By.CssSelector("a[href*='/lk/subscription/']"));
+                        if (el.Displayed) return el;
+                    } catch {}
+                    return null;
+                });
 
                 ((IJavaScriptExecutor)driver).ExecuteScript("arguments[0].scrollIntoView({block:'center'});", subLink);
                 try { subLink.Click(); } catch { ((IJavaScriptExecutor)driver).ExecuteScript("arguments[0].click();", subLink); }
                 
-                // Ждем перехода на страницу конкретной подписки
                 wait.Until(d => d.Url.Contains("/lk/subscription/"));
 
-                // Ищем кнопку "Установка и настройка" (обычно это ссылка с href, содержащим /setup)
-                IWebElement? setupBtn = null;
-                try
-                {
-                    setupBtn = wait.Until(d => {
-                        try {
-                            var el = d.FindElement(By.CssSelector("a[href*='/setup']"));
-                            if (el.Displayed) return el;
-                        } catch {}
-                        try {
-                            var el2 = d.FindElement(By.XPath("//*[contains(text(), 'Установка и настройка')]"));
-                            if (el2.Displayed) return el2;
-                        } catch {}
-                        return null;
-                    });
-                }
-                catch (WebDriverTimeoutException)
-                {
-                    var screenshot = ((ITakesScreenshot)driver).GetScreenshot();
-                    using (var ms = new MemoryStream(screenshot.AsByteArray))
-                    {
-                        await bot.SendPhotoAsync(chatId, new InputFileStream(ms, "error_sub.png"), caption: "❌ Не удалось найти кнопку 'Установка и настройка' на странице подписки. Вот как выглядит страница:", cancellationToken: ct);
-                    }
-                    throw new Exception("Не найдена кнопка настройки (таймаут).");
-                }
+                IWebElement? setupBtn = wait.Until(d => {
+                    try {
+                        var el = d.FindElement(By.CssSelector("a[href*='/setup']"));
+                        if (el.Displayed) return el;
+                    } catch {}
+                    try {
+                        var el2 = d.FindElement(By.XPath("//*[contains(text(), 'Установка и настройка')]"));
+                        if (el2.Displayed) return el2;
+                    } catch {}
+                    return null;
+                });
 
                 ((IJavaScriptExecutor)driver).ExecuteScript("arguments[0].scrollIntoView({block:'center'});", setupBtn);
                 try { setupBtn.Click(); } catch { ((IJavaScriptExecutor)driver).ExecuteScript("arguments[0].click();", setupBtn); }
 
-                // Ждем страницу /setup
                 wait.Until(d => d.Url.Contains("/setup"));
                 Thread.Sleep(1500); 
 
-                // БЕРЕМ ССЫЛКУ ПРЯМО ИЗ ПОЛЯ ВВОДА (на скриншоте 5 это поле с текстом ссылки)
                 string? finalLink = null;
                 try
                 {
@@ -447,7 +421,6 @@ namespace VelvetVpnAutomator
                 }
                 catch { }
 
-                // Если из инпута не получилось, парсим страницу
                 if (string.IsNullOrEmpty(finalLink))
                 {
                     try
@@ -466,15 +439,7 @@ namespace VelvetVpnAutomator
                     catch { }
                 }
 
-                if (string.IsNullOrEmpty(finalLink))
-                {
-                    var screenshot = ((ITakesScreenshot)driver).GetScreenshot();
-                    using (var ms = new MemoryStream(screenshot.AsByteArray))
-                    {
-                        await bot.SendPhotoAsync(chatId, new InputFileStream(ms, "error_setup.png"), caption: "❌ Кнопка нажата, но ссылка на странице не найдена. Вот как выглядит страница:", cancellationToken: ct);
-                    }
-                    throw new Exception("Ссылка-ключ не найдена на странице установки");
-                }
+                if (string.IsNullOrEmpty(finalLink)) throw new Exception("Ссылка-ключ не найдена на странице установки");
 
                 Console.WriteLine($"[{chatId}] Финальный ключ: {finalLink}");
 
@@ -494,6 +459,23 @@ namespace VelvetVpnAutomator
                     parseMode: ParseMode.Markdown, replyMarkup: keyboard, cancellationToken: ct);
 
                 try { await bot.DeleteMessageAsync(chatId, statusMsgId, cancellationToken: ct); } catch { }
+            }
+            catch (Exception ex)
+            {
+                // ГЛОБАЛЬНЫЙ ПЕРЕХВАТ ОШИБКИ СО СКРИНШОТОМ
+                try
+                {
+                    var screenshot = ((ITakesScreenshot)driver).GetScreenshot();
+                    using (var ms = new MemoryStream(screenshot.AsByteArray))
+                    {
+                        await bot.SendPhotoAsync(chatId, new InputFileStream(ms, "error_screenshot.png"), 
+                            caption: $"❌ Ошибка: {ex.Message}\n\nВот как выглядит страница в момент ошибки:", 
+                            cancellationToken: ct);
+                    }
+                }
+                catch { /* Если не удалось сделать скриншот, просто игнорируем */ }
+                
+                throw; // Пробрасываем ошибку наверх для обновления статуса
             }
             finally
             {
@@ -544,7 +526,6 @@ namespace VelvetVpnAutomator
 
                 if (captchaFrame == null) return;
 
-                // ЖДЕМ ЗАГРУЗКИ КАРТИНКИ ВНУТРИ IFRAME
                 try 
                 { 
                     driver.SwitchTo().Frame(captchaFrame);
@@ -676,41 +657,54 @@ namespace VelvetVpnAutomator
         {
             var request = new HttpRequestMessage(HttpMethod.Get, $"{BaseUrl}/messages");
             request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
-            var response = await _http.SendAsync(request);
-            if (!response.IsSuccessStatusCode) return new List<TempMailMessage>();
-
-            var json = await response.Content.ReadAsStringAsync();
-            using var doc = JsonDocument.Parse(json);
-            var messages = new List<TempMailMessage>();
-            if (!doc.RootElement.TryGetProperty("items", out var itemsArray)) return messages;
-
-            foreach (var item in itemsArray.EnumerateArray())
+            
+            try
             {
-                messages.Add(new TempMailMessage
+                var response = await _http.SendAsync(request);
+                var json = await response.Content.ReadAsStringAsync();
+                
+                if (!response.IsSuccessStatusCode) return new List<TempMailMessage>();
+
+                using var doc = JsonDocument.Parse(json);
+                var messages = new List<TempMailMessage>();
+                
+                if (!doc.RootElement.TryGetProperty("items", out var itemsArray)) return messages;
+
+                foreach (var item in itemsArray.EnumerateArray())
                 {
-                    Id = item.TryGetProperty("id", out var id) ? id.GetString() ?? "" : "",
-                    From = item.TryGetProperty("from", out var f) ? f.GetString() ?? "" : "",
-                    Subject = item.TryGetProperty("subject", out var s) ? s.GetString() ?? "" : "",
-                    VerificationCode = item.TryGetProperty("verification_code", out var vc) ? vc.GetString() : null
-                });
+                    messages.Add(new TempMailMessage
+                    {
+                        Id = item.TryGetProperty("id", out var id) ? id.GetString() ?? "" : "",
+                        From = item.TryGetProperty("from", out var f) ? f.GetString() ?? "" : "",
+                        Subject = item.TryGetProperty("subject", out var s) ? s.GetString() ?? "" : "",
+                        Text = item.TryGetProperty("text", out var t) ? t.GetString() ?? "" : "",
+                        Html = item.TryGetProperty("html", out var h) ? h.GetString() ?? "" : "",
+                        VerificationCode = item.TryGetProperty("verification_code", out var vc) ? vc.GetString() : null
+                    });
+                }
+                return messages;
             }
-            return messages;
+            catch { return new List<TempMailMessage>(); }
         }
 
         public async Task<string> GetMessageContentAsync(string token, string messageId)
         {
-            var request = new HttpRequestMessage(HttpMethod.Get, $"{BaseUrl}/messages/{messageId}");
-            request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
-            
-            var response = await _http.SendAsync(request);
-            if (!response.IsSuccessStatusCode) return "";
+            try
+            {
+                var request = new HttpRequestMessage(HttpMethod.Get, $"{BaseUrl}/messages/{messageId}");
+                request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
+                
+                var response = await _http.SendAsync(request);
+                if (!response.IsSuccessStatusCode) return "";
 
-            var json = await response.Content.ReadAsStringAsync();
-            using var doc = JsonDocument.Parse(json);
-            
-            return doc.RootElement.TryGetProperty("text", out var t) ? t.GetString() ?? "" :
-                   doc.RootElement.TryGetProperty("html", out var h) ? h.GetString() ?? "" :
-                   doc.RootElement.TryGetProperty("body", out var b) ? b.GetString() ?? "" : "";
+                var json = await response.Content.ReadAsStringAsync();
+                using var doc = JsonDocument.Parse(json);
+                
+                return doc.RootElement.TryGetProperty("text", out var t) ? t.GetString() ?? "" :
+                       doc.RootElement.TryGetProperty("html", out var h) ? h.GetString() ?? "" :
+                       doc.RootElement.TryGetProperty("body", out var b) ? b.GetString() ?? "" : "";
+            }
+            catch { return ""; }
         }
     }
 
@@ -719,6 +713,8 @@ namespace VelvetVpnAutomator
         public string Id { get; set; } = "";
         public string From { get; set; } = "";
         public string Subject { get; set; } = "";
+        public string Text { get; set; } = "";
+        public string Html { get; set; } = "";
         public string? VerificationCode { get; set; }
     }
 }
