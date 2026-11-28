@@ -163,13 +163,11 @@ namespace VelvetVpnAutomator
         // ================= ОСНОВНАЯ ЛОГИКА =================
         static async Task RunAutomationAsync(ITelegramBotClient bot, long chatId, int statusMsgId, CancellationToken ct)
         {
+            await EditStatus(bot, chatId, statusMsgId, "📧 [1] Создание почты и запуск браузера...", ct);
+
+            // ПАРАЛЛЕЛЬНЫЙ ЗАПУСК: Почта создается одновременно с запуском Chrome
             var tempMail = new TempmailAiClient();
-
-            await EditStatus(bot, chatId, statusMsgId, "📧 [1] Создание почты...", ct);
-            var (email, token) = await tempMail.CreateInboxAsync();
-            Console.WriteLine($"[{chatId}] Email: {email}");
-
-            await EditStatus(bot, chatId, statusMsgId, "🌐 [2] Запуск браузера...", ct);
+            var emailTask = tempMail.CreateInboxAsync();
 
             var options = new ChromeOptions();
             options.AddArgument("--headless=new");
@@ -197,25 +195,33 @@ namespace VelvetVpnAutomator
             options.AddArgument($"--user-data-dir=/tmp/chrome-profile-{Guid.NewGuid()}");
             options.AddArgument("--lang=ru-RU");
             options.AddArgument("--accept-lang=ru-RU,ru");
+            
+            // МГНОВЕННАЯ ЗАГРУЗКА САЙТА (без Navigate.GoToUrl)
+            options.AddArgument("https://velvetproxy.app/auth/email");
 
             var service = ChromeDriverService.CreateDefaultService();
             service.HideCommandPromptWindow = true;
             service.SuppressInitialDiagnosticInformation = true;
 
             using var driver = new ChromeDriver(service, options, TimeSpan.FromSeconds(60));
+            
+            // НАСТРАИВАЕМ СВЕРХБЫСТРЫЙ ОПРОС ДОМА (каждые 100 мс)
             var wait = new WebDriverWait(driver, TimeSpan.FromSeconds(30));
+            wait.PollingInterval = TimeSpan.FromMilliseconds(100);
 
             try
             {
+                var (email, token) = await emailTask;
+                Console.WriteLine($"[{chatId}] Email: {email}");
+
                 // ======== ШАГ 1. РЕГИСТРАЦИЯ ========
-                await EditStatus(bot, chatId, statusMsgId, "📝 [3] Открытие страницы...", ct);
-                driver.Navigate().GoToUrl("https://velvetproxy.app/auth/email");
+                await EditStatus(bot, chatId, statusMsgId, "📝 [2] Ожидание загрузки...", ct);
                 wait.Until(d => d.FindElement(By.CssSelector("input[type='email']")));
 
-                await EditStatus(bot, chatId, statusMsgId, "🖼 [4] Решение капчи...", ct);
+                await EditStatus(bot, chatId, statusMsgId, "🖼 [3] Решение капчи...", ct);
                 await SolveCaptchaIfPresent(bot, chatId, driver, ct);
 
-                await EditStatus(bot, chatId, statusMsgId, "📧 [5] Заполнение формы...", ct);
+                await EditStatus(bot, chatId, statusMsgId, "📧 [4] Заполнение формы...", ct);
                 var emailInput = driver.FindElement(By.CssSelector("input[type='email']"));
                 emailInput.Clear();
                 emailInput.SendKeys(email);
@@ -249,13 +255,13 @@ namespace VelvetVpnAutomator
                 }
                 catch (Exception ex) { Console.WriteLine($"[{chatId}] [ФОРМА] Ошибка галочек: {ex.Message}"); }
 
-                await EditStatus(bot, chatId, statusMsgId, "📤 [6] Отправка формы...", ct);
+                await EditStatus(bot, chatId, statusMsgId, "📤 [5] Отправка формы...", ct);
                 emailInput.SendKeys(Keys.Enter);
 
                 bool onConfirmPage = false;
                 for (int attempt = 0; attempt < 15; attempt++)
                 {
-                    Thread.Sleep(500);
+                    Thread.Sleep(200);
                     if (driver.Url.Contains("/auth/email-confirm")) { onConfirmPage = true; break; }
                     if (CaptchaPresent(driver))
                     {
@@ -266,34 +272,22 @@ namespace VelvetVpnAutomator
                 if (!onConfirmPage) throw new Exception($"Не перешли на /auth/email-confirm. URL: {driver.Url}");
 
                 // ======== ШАГ 2. OTP ========
-                await EditStatus(bot, chatId, statusMsgId, "🔑 [7] Ожидание OTP...", ct);
+                await EditStatus(bot, chatId, statusMsgId, "🔑 [6] Ожидание OTP...", ct);
 
-                IWebElement? otpInput = null;
-                for (int i = 0; i < 15; i++)
-                {
-                    Thread.Sleep(200);
-                    try
-                    {
-                        var allInputs = driver.FindElements(By.CssSelector("input"));
-                        foreach (var inp in allInputs)
-                        {
-                            var type = inp.GetAttribute("type") ?? "";
-                            if (inp.Displayed && type != "email" && type != "checkbox" && type != "hidden")
-                            {
-                                otpInput = inp;
-                                break;
-                            }
-                        }
-                        if (otpInput != null) break;
-                    }
-                    catch { }
-                }
+                var otpInput = wait.Until(d => {
+                    try {
+                        var el = d.FindElement(By.CssSelector("input[class*='input'], input[class*='field']"));
+                        if (el.Displayed && el.GetAttribute("type") != "email") return el;
+                    } catch {}
+                    return null;
+                });
                 if (otpInput == null) throw new Exception("Поле OTP не найдено");
 
                 string? otp = null;
-                for (int attempt = 0; attempt < 40; attempt++)
+                // УСКОРЕНО ДО 150 МС
+                for (int attempt = 0; attempt < 100; attempt++)
                 {
-                    await Task.Delay(300, ct); 
+                    await Task.Delay(150, ct); 
                     var messages = await tempMail.GetMessagesAsync(token);
                     if (messages.Count > 0)
                     {
@@ -340,62 +334,35 @@ namespace VelvetVpnAutomator
                 }
                 catch { try { otpInput.Clear(); otpInput.SendKeys(otp); } catch { } }
 
-                Thread.Sleep(300);
-                bool submitted = false;
-                var submitSelectors = new[] { "//button[contains(., 'Подтвердить')]", "//button[contains(., 'Next')]", "//button[contains(., 'Продолжить')]", "//button[@type='submit']" };
-                foreach (var sel in submitSelectors)
-                {
-                    try
-                    {
-                        var btns = driver.FindElements(By.XPath(sel));
-                        foreach (var b in btns)
-                        {
-                            if (b.Displayed && b.Enabled)
-                            {
-                                ((IJavaScriptExecutor)driver).ExecuteScript("arguments[0].scrollIntoView({block:'center'});", b);
-                                Thread.Sleep(150);
-                                try { b.Click(); } catch { ((IJavaScriptExecutor)driver).ExecuteScript("arguments[0].click();", b); }
-                                submitted = true;
-                                break;
-                            }
-                        }
-                        if (submitted) break;
-                    }
-                    catch { }
-                }
-                if (!submitted) { try { otpInput.SendKeys(Keys.Enter); } catch { } }
-                
+                // ПРОБУЕМ ОТПРАВИТЬ ФОРМУ ЧЕРЕЗ ENTER (ЭТО БЫСТРЕЕ, ЧЕМ ИСКАТЬ КНОПКУ)
+                try { otpInput.SendKeys(Keys.Enter); } catch { }
+
                 wait.Until(d => d.Url.Contains("/lk/welcome") || d.Url.Contains("/lk/list"));
 
                 // ======== ШАГ 3. АКТИВАЦИЯ ТРИАЛА ========
-                await EditStatus(bot, chatId, statusMsgId, "🎁 [8] Активация триала...", ct);
+                await EditStatus(bot, chatId, statusMsgId, "🎁 [7] Активация триала...", ct);
                 
                 if (driver.Url.Contains("/lk/welcome"))
                 {
-                    // Ждем появления кнопки по точному XPath
                     var trialBtn = wait.Until(d => {
                         try {
-                            var el = d.FindElement(By.XPath("//div[contains(@class, 'Button-module__root') and .//span[contains(text(), 'Начать пробную подписку')]]"));
+                            var el = d.FindElement(By.XPath("//span[contains(text(), 'Начать пробную подписку')]/parent::div"));
                             if (el.Displayed && el.Enabled) return el;
                         } catch {}
                         return null;
                     });
-
                     if (trialBtn == null) throw new Exception("Кнопка триала не найдена");
 
                     ((IJavaScriptExecutor)driver).ExecuteScript("arguments[0].scrollIntoView({block:'center'});", trialBtn);
-                    Thread.Sleep(300);
                     try { trialBtn.Click(); } catch { ((IJavaScriptExecutor)driver).ExecuteScript("arguments[0].click();", trialBtn); }
                     
-                    Console.WriteLine($"[{chatId}] [ТРИАЛ] Кнопка нажата. Ждем капчу или переход...");
-                    
-                    // ЖДЕМ 2 СЕКУНДЫ, ЧТОБЫ КАПЧА УСПЕЛА ЗАГРУЗИТЬСЯ
-                    Thread.Sleep(2000);
+                    // ЖДЕМ КАПЧУ НЕ 2 СЕКУНДЫ, А ОПРАШИВАЕМ КАЖДЫЕ 100МС (до 3 секунд)
+                    var captchaCheck = new WebDriverWait(driver, TimeSpan.FromSeconds(3));
+                    captchaCheck.PollingInterval = TimeSpan.FromMilliseconds(100);
+                    try { captchaCheck.Until(d => CaptchaPresent(d)); } catch { }
 
-                    // ПРИНУДИТЕЛЬНО ВЫЗЫВАЕМ РЕШЕНИЕ КАПЧИ (если её нет, метод сам выйдет)
                     await SolveCaptchaIfPresent(bot, chatId, driver, ct);
 
-                    // Ждем смены страницы (убираем тупой Sleep(4000))
                     try
                     {
                         wait.Until(d => d.Url.Contains("/lk/list") || !d.PageSource.Contains("Начать пробную подписку"));
@@ -403,54 +370,36 @@ namespace VelvetVpnAutomator
                     catch 
                     { 
                         if (driver.Url.Contains("/lk/welcome"))
-                            throw new Exception("Не удалось перейти на /lk/list после активации триала. Возможно, капча не пройдена.");
+                            throw new Exception("Не удалось перейти на /lk/list после активации триала.");
                     }
                 }
 
                 // ======== ШАГ 4. ССЫЛКА ========
-                await EditStatus(bot, chatId, statusMsgId, "🔗 [9] Получение ключа...", ct);
+                await EditStatus(bot, chatId, statusMsgId, "🔗 [8] Получение ключа...", ct);
                 driver.Navigate().GoToUrl("https://velvetproxy.app/lk/list");
                 
-                IWebElement? subLink = null;
-                try
-                {
-                    subLink = wait.Until(d => {
-                        try {
-                            var el = d.FindElement(By.CssSelector("a[href*='/lk/subscription/']"));
-                            if (el.Displayed) return el;
-                        } catch {}
-                        return null;
-                    });
-                }
-                catch (WebDriverTimeoutException)
-                {
-                    throw new Exception("Не найдена подписка на странице /lk/list (таймаут).");
-                }
+                var subLink = wait.Until(d => {
+                    try {
+                        var el = d.FindElement(By.CssSelector("a[href*='/lk/subscription/']"));
+                        if (el.Displayed) return el;
+                    } catch {}
+                    return null;
+                });
+                if (subLink == null) throw new Exception("Не найдена подписка на странице /lk/list.");
 
                 ((IJavaScriptExecutor)driver).ExecuteScript("arguments[0].scrollIntoView({block:'center'});", subLink);
                 try { subLink.Click(); } catch { ((IJavaScriptExecutor)driver).ExecuteScript("arguments[0].click();", subLink); }
                 
                 wait.Until(d => d.Url.Contains("/lk/subscription/"));
 
-                IWebElement? setupBtn = null;
-                try
-                {
-                    setupBtn = wait.Until(d => {
-                        try {
-                            var el = d.FindElement(By.CssSelector("a[href*='/setup']"));
-                            if (el.Displayed) return el;
-                        } catch {}
-                        try {
-                            var el2 = d.FindElement(By.XPath("//*[contains(text(), 'Установка и настройка')]"));
-                            if (el2.Displayed) return el2;
-                        } catch {}
-                        return null;
-                    });
-                }
-                catch (WebDriverTimeoutException)
-                {
-                    throw new Exception("Не найдена кнопка 'Установка и настройка' (таймаут).");
-                }
+                var setupBtn = wait.Until(d => {
+                    try {
+                        var el = d.FindElement(By.CssSelector("a[href*='/setup']"));
+                        if (el.Displayed) return el;
+                    } catch {}
+                    return null;
+                });
+                if (setupBtn == null) throw new Exception("Не найдена кнопка 'Установка и настройка'.");
 
                 ((IJavaScriptExecutor)driver).ExecuteScript("arguments[0].scrollIntoView({block:'center'});", setupBtn);
                 try { setupBtn.Click(); } catch { ((IJavaScriptExecutor)driver).ExecuteScript("arguments[0].click();", setupBtn); }
@@ -553,10 +502,9 @@ namespace VelvetVpnAutomator
             for (int round = 0; round < 3; round++)
             {
                 IWebElement? captchaFrame = null;
-                // УВЕЛИЧИЛИ ОЖИДАНИЕ ДО 10 СЕКУНД, ЧТОБЫ КАПЧА УСПЕЛА ОТРИСОВАТЬСЯ
                 for (int i = 0; i < 20; i++)
                 {
-                    Thread.Sleep(500); 
+                    Thread.Sleep(100); 
                     var iframes = driver.FindElements(By.TagName("iframe"));
                     foreach (var f in iframes)
                     {
@@ -577,6 +525,7 @@ namespace VelvetVpnAutomator
                 { 
                     driver.SwitchTo().Frame(captchaFrame);
                     var innerWait = new WebDriverWait(driver, TimeSpan.FromSeconds(10));
+                    innerWait.PollingInterval = TimeSpan.FromMilliseconds(100);
                     innerWait.Until(d => {
                         try { return d.FindElement(By.TagName("img")).Displayed; } catch { return false; }
                     });
@@ -584,7 +533,7 @@ namespace VelvetVpnAutomator
                 } 
                 catch { driver.SwitchTo().DefaultContent(); }
                 
-                try { ((IJavaScriptExecutor)driver).ExecuteScript("arguments[0].scrollIntoView({block: 'center'});", captchaFrame); Thread.Sleep(200); } catch { }
+                try { ((IJavaScriptExecutor)driver).ExecuteScript("arguments[0].scrollIntoView({block: 'center'});", captchaFrame); Thread.Sleep(100); } catch { }
 
                 byte[] screenshotBytes;
                 try { screenshotBytes = ((ITakesScreenshot)captchaFrame).GetScreenshot().AsByteArray; }
@@ -602,7 +551,7 @@ namespace VelvetVpnAutomator
                 _captchaWaiting[chatId] = true;
 
                 var deadline = DateTime.UtcNow.AddMinutes(5);
-                while (!_captchaAnswers.ContainsKey(chatId) && DateTime.UtcNow < deadline) await Task.Delay(200);
+                while (!_captchaAnswers.ContainsKey(chatId) && DateTime.UtcNow < deadline) await Task.Delay(100);
 
                 _captchaWaiting.TryRemove(chatId, out _);
                 try { await bot.DeleteMessageAsync(chatId, photoMsg.MessageId, cancellationToken: ct); } catch { }
@@ -630,7 +579,7 @@ namespace VelvetVpnAutomator
                     ", answer);
                 }
                 catch { }
-                Thread.Sleep(300);
+                Thread.Sleep(100);
 
                 var buttonSelectors = new[] { "button[data-testid='submit']", "button.CaptchaButton", "button[type='submit']", "button.AdvancedCaptcha_submit" };
                 foreach (var sel in buttonSelectors)
@@ -644,9 +593,9 @@ namespace VelvetVpnAutomator
                 }
                 driver.SwitchTo().DefaultContent();
 
-                for (int i = 0; i < 20; i++)
+                for (int i = 0; i < 30; i++)
                 {
-                    Thread.Sleep(300);
+                    Thread.Sleep(100);
                     if (!CaptchaPresent(driver)) return;
                 }
             }
