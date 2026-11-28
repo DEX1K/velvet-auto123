@@ -174,8 +174,8 @@ namespace VelvetVpnAutomator
         // ================= ОСНОВНАЯ ЛОГИКА =================
         static async Task RunAutomationAsync(ITelegramBotClient bot, long chatId, int statusMsgId, CancellationToken ct)
         {
-            // ИСПОЛЬЗУЕМ TMAILOR
-            var tempMail = new TmailorClient();
+            // ИСПОЛЬЗУЕМ TEMPMAIL.AI
+            var tempMail = new TempmailAiClient();
 
             await EditStatus(bot, chatId, statusMsgId, "📧 [1] Создание почты...", ct);
             var (email, token) = await tempMail.CreateInboxAsync();
@@ -326,7 +326,7 @@ namespace VelvetVpnAutomator
                 string? otp = null;
                 for (int attempt = 0; attempt < 20; attempt++)
                 {
-                    Thread.Sleep(500); // Tmailor может тупить, ждем полсекунды
+                    Thread.Sleep(500); 
                     var messages = await tempMail.GetMessagesAsync(token);
                     if (messages.Count > 0)
                     {
@@ -818,55 +818,46 @@ namespace VelvetVpnAutomator
         }
     }
 
-    // ================= TMAILOR CLIENT =================
-    public class TmailorClient
+    // ================= TEMPMAIL.AI CLIENT =================
+    public class TempmailAiClient
     {
         private readonly HttpClient _http;
-        private const string BaseUrl = "https://open-api.tmailor.com";
-        private readonly string _apiKey;
+        private const string BaseUrl = "https://api.tempmail.ai";
 
-        public TmailorClient()
+        public TempmailAiClient()
         {
             _http = new HttpClient();
-            _apiKey = Environment.GetEnvironmentVariable("TMAILOR_API_KEY") 
-                ?? throw new InvalidOperationException("Переменная TMAILOR_API_KEY не задана");
-            
-            _http.DefaultRequestHeaders.Add("Authorization", $"Bearer {_apiKey}");
-            _http.DefaultRequestHeaders.Add("User-Agent", "VelvetBot/1.0");
+            _http.DefaultRequestHeaders.Add("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36");
+            _http.DefaultRequestHeaders.Add("Accept", "application/json");
         }
 
         public async Task<(string email, string token)> CreateInboxAsync()
         {
-            var response = await _http.PostAsync($"{BaseUrl}/v1/mailboxes", null);
+            // Запрос на генерацию нового ящика
+            var response = await _http.GetAsync($"{BaseUrl}/api/email");
             
             if (!response.IsSuccessStatusCode)
             {
                 var err = await response.Content.ReadAsStringAsync();
-                throw new Exception($"Ошибка создания почты Tmailor: {response.StatusCode}. {err}");
+                throw new Exception($"Ошибка создания почты Tempmail.ai: {response.StatusCode}. {err}");
             }
 
             var json = await response.Content.ReadAsStringAsync();
             using var doc = JsonDocument.Parse(json);
             
-            // Ищем поля, в зависимости от структуры ответа Tmailor
+            // Извлекаем email (API может возвращать его в разных полях)
             string email = doc.RootElement.TryGetProperty("email", out var e) ? e.GetString()! 
                          : doc.RootElement.TryGetProperty("address", out var a) ? a.GetString()! 
-                         : throw new Exception("Не удалось найти email в ответе Tmailor");
+                         : throw new Exception("Не удалось найти email в ответе Tempmail.ai");
 
-            string token = doc.RootElement.TryGetProperty("token", out var t) ? t.GetString()! 
-                         : doc.RootElement.TryGetProperty("id", out var i) ? i.GetString()! 
-                         : throw new Exception("Не удалось найти token в ответе Tmailor");
-
-            return (email, token);
+            // В этом API токен не нужен, используем сам email как идентификатор
+            return (email, email);
         }
 
         public async Task<List<TempMailMessage>> GetMessagesAsync(string token)
         {
-            // Tmailor использует токен ящика для получения писем
-            var request = new HttpRequestMessage(HttpMethod.Get, $"{BaseUrl}/v1/messages");
-            request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
-
-            var response = await _http.SendAsync(request);
+            // Получаем список писем для этого ящика
+            var response = await _http.GetAsync($"{BaseUrl}/api/emails/{token}");
             if (!response.IsSuccessStatusCode) return new List<TempMailMessage>();
 
             var json = await response.Content.ReadAsStringAsync();
@@ -874,10 +865,11 @@ namespace VelvetVpnAutomator
             
             var messages = new List<TempMailMessage>();
             
+            // Проверяем, массив это или объект с полем "emails"
             JsonElement array;
             if (doc.RootElement.ValueKind == JsonValueKind.Array)
                 array = doc.RootElement;
-            else if (doc.RootElement.TryGetProperty("messages", out var mArr))
+            else if (doc.RootElement.TryGetProperty("emails", out var mArr))
                 array = mArr;
             else
                 return messages;
@@ -895,17 +887,16 @@ namespace VelvetVpnAutomator
 
         public async Task<string> GetMessageContentAsync(string token, string messageId)
         {
-            var request = new HttpRequestMessage(HttpMethod.Get, $"{BaseUrl}/v1/messages/{messageId}");
-            request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
-
-            var response = await _http.SendAsync(request);
+            // Читаем конкретное письмо
+            var response = await _http.GetAsync($"{BaseUrl}/api/emails/{token}/{messageId}");
             if (!response.IsSuccessStatusCode) return "";
 
             var json = await response.Content.ReadAsStringAsync();
             using var doc = JsonDocument.Parse(json);
             
-            // Tmailor отдает "text" и "html". Берем text для поиска OTP
-            return doc.RootElement.TryGetProperty("text", out var t) ? t.GetString() ?? "" :
+            // Пытаемся достать текст из разных возможных полей
+            return doc.RootElement.TryGetProperty("body", out var b) ? b.GetString() ?? "" :
+                   doc.RootElement.TryGetProperty("text", out var t) ? t.GetString() ?? "" :
                    doc.RootElement.TryGetProperty("html", out var h) ? h.GetString() ?? "" : "";
         }
     }
