@@ -145,7 +145,7 @@ namespace VelvetVpnAutomator
             await EditStatus(bot, chatId, statusMsgId, "🌐 Запуск браузера...", ct);
             var options = new ChromeOptions();
             
-            // АНТИ-ДЕТЕКТ БРАУЗЕРА (ВАШИ СТРОКИ)
+            // Твои аргументы для обхода капчи
             options.AddArgument("--disable-gpu");
             options.AddArgument("--no-sandbox");
             options.AddArgument("--disable-dev-shm-usage");
@@ -155,8 +155,6 @@ namespace VelvetVpnAutomator
             options.AddArgument("--window-size=1920,1080");
             options.AddArgument("--user-agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36");
             
-            // ВАЖНО: Мы НЕ используем --headless, так как на Railway он запустится через Xvfb (виртуальный экран)
-            
             var service = ChromeDriverService.CreateDefaultService();
             service.HideCommandPromptWindow = true;
             service.SuppressInitialDiagnosticInformation = true;
@@ -164,7 +162,7 @@ namespace VelvetVpnAutomator
             using var driver = new ChromeDriver(service, options, TimeSpan.FromSeconds(60));
             var wait = new WebDriverWait(driver, TimeSpan.FromSeconds(30));
 
-            // СКРЫТИЕ СЛЕДОВ SELENIUM ОТ CLOUDFLARE
+            // Скрытие Selenium от Cloudflare
             if (driver is ChromeDriver chromeDriver)
             {
                 chromeDriver.ExecuteCdpCommand("Page.addScriptToEvaluateOnNewDocument", new Dictionary<string, object>
@@ -175,26 +173,28 @@ namespace VelvetVpnAutomator
 
             try
             {
-                // 3: Load
+                // 3. ЗАГРУЗКА СТРАНИЦЫ
                 await EditStatus(bot, chatId, statusMsgId, "🔐 Загрузка страницы...", ct);
                 driver.Navigate().GoToUrl("https://velvetproxy.app/auth/email");
                 wait.Until(d => d.FindElement(By.CssSelector("input[type='email']")));
 
-                // 4: Enter email
+                // 4. ВВОД EMAIL
                 await EditStatus(bot, chatId, statusMsgId, "📧 Ввод email...", ct);
                 var emailInput = driver.FindElement(By.CssSelector("input[type='email']"));
                 emailInput.Clear();
                 emailInput.SendKeys(email);
 
-                // 5: Checkboxes (ВАША ЛОГИКА ИЗ СТАРОГО КОДА)
+                // 5. ГАЛОЧКИ (ТВОЙ КОД)
                 await EditStatus(bot, chatId, statusMsgId, "☑️ Отметка галочек...", ct);
                 try
                 {
                     var checkboxes = wait.Until(d => d.FindElements(By.XPath("//input[@type='checkbox']")));
-                    if (checkboxes.Count >= 2)
+                    if (checkboxes.Count >= 2) 
                     {
                         if (!checkboxes[0].Selected)
+                        {
                             ((IJavaScriptExecutor)driver).ExecuteScript("arguments[0].click();", checkboxes[0]);
+                        }
 
                         bool consentChecked = false;
                         for (int attempt = 0; attempt < 5; attempt++)
@@ -204,7 +204,11 @@ namespace VelvetVpnAutomator
                                 ((IJavaScriptExecutor)driver).ExecuteScript("arguments[0].click();", checkboxes[1]);
                                 Thread.Sleep(150);
                                 bool isChecked = (bool)((IJavaScriptExecutor)driver).ExecuteScript("return arguments[0].checked;", checkboxes[1]);
-                                if (isChecked) { consentChecked = true; break; }
+                                if (isChecked)
+                                {
+                                    consentChecked = true;
+                                    break;
+                                }
                             }
                             catch { Thread.Sleep(200); }
                         }
@@ -217,7 +221,10 @@ namespace VelvetVpnAutomator
                                 ((IJavaScriptExecutor)driver).ExecuteScript("arguments[0].click();", label);
                                 Thread.Sleep(150);
                                 bool isChecked = (bool)((IJavaScriptExecutor)driver).ExecuteScript("return arguments[0].checked;", checkboxes[1]);
-                                if (isChecked) consentChecked = true;
+                                if (isChecked)
+                                {
+                                    consentChecked = true;
+                                }
                             }
                             catch { }
                         }
@@ -231,15 +238,15 @@ namespace VelvetVpnAutomator
                 }
                 catch (Exception ex)
                 {
-                    Console.WriteLine($"[{chatId}] Checkbox warning: {ex.Message}");
+                    Console.WriteLine($"[{chatId}] Ошибка при отметке галочек: {ex.Message}");
                 }
 
-                // 6: Submit
+                // 6. ОТПРАВКА ФОРМЫ
                 await EditStatus(bot, chatId, statusMsgId, "📤 Отправка формы...", ct);
                 Thread.Sleep(1000);
                 emailInput.SendKeys(Keys.Enter);
 
-                // 7: Wait /auth/email-confirm
+                // 7. ОЖИДАНИЕ /auth/email-confirm (ТВОЙ КОД)
                 await EditStatus(bot, chatId, statusMsgId, "⏳ Ожидание перехода...", ct);
                 bool onConfirmPage = false;
                 int attempts = 0;
@@ -267,6 +274,7 @@ namespace VelvetVpnAutomator
                     }
 
                     attempts++;
+
                     driver.Navigate().GoToUrl("https://velvetproxy.app/auth/email");
                     Thread.Sleep(1500);
 
@@ -306,9 +314,9 @@ namespace VelvetVpnAutomator
                 }
 
                 if (!onConfirmPage)
-                    throw new Exception("Не удалось перейти на /auth/email-confirm");
+                    throw new Exception("Не удалось перейти на /auth/email-confirm после 10 попыток");
 
-                // 8: Find OTP field
+                // 8. ПОИСК ПОЛЯ OTP
                 await EditStatus(bot, chatId, statusMsgId, "🔑 Поиск поля OTP...", ct);
                 IWebElement? otpInput = null;
                 for (int i = 0; i < 15; i++)
@@ -316,30 +324,22 @@ namespace VelvetVpnAutomator
                     Thread.Sleep(500);
                     try
                     {
-                        var allInputs = driver.FindElements(By.CssSelector("input"));
-                        foreach (var inp in allInputs)
+                        otpInput = driver.FindElement(By.CssSelector("input[class*='input'], input[class*='field']"));
+                        if (otpInput.Displayed && otpInput.GetAttribute("type") != "email")
                         {
-                            var type = inp.GetAttribute("type") ?? "";
-                            if (inp.Displayed &&
-                                type != "email" && type != "checkbox" &&
-                                type != "hidden" && type != "submit" && type != "button")
-                            {
-                                otpInput = inp;
-                                break;
-                            }
+                            break;
                         }
-                        if (otpInput != null) break;
                     }
                     catch { }
                 }
-                if (otpInput == null) throw new Exception("Поле OTP не найдено");
+                if (otpInput == null) throw new Exception("Поле OTP не найдено за 30 секунд");
 
-                // 9: Get OTP
+                // 9. ПОЛУЧЕНИЕ OTP (ТВОЙ КОД)
                 await EditStatus(bot, chatId, statusMsgId, "📬 Получение OTP...", ct);
                 string? otp = null;
-                for (int attempt = 0; attempt < 30; attempt++)
+                for (int attempt = 0; attempt < 15; attempt++)
                 {
-                    await Task.Delay(1500, ct);
+                    Thread.Sleep(150);
                     var messages = await tempMail.GetMessagesAsync(token);
                     if (messages.Count > 0)
                     {
@@ -349,8 +349,7 @@ namespace VelvetVpnAutomator
                         foreach (Match m in matches)
                         {
                             string candidate = m.Groups[1].Value;
-                            if (candidate != "180831" && candidate != "000000" &&
-                                candidate != "111111" && candidate != "888888")
+                            if (candidate != "180831" && candidate != "000000")
                             {
                                 otp = candidate;
                                 break;
@@ -361,7 +360,7 @@ namespace VelvetVpnAutomator
                 }
                 if (string.IsNullOrEmpty(otp)) throw new Exception("OTP не получен");
 
-                // 10: Enter OTP
+                // 10. ВВОД OTP
                 await EditStatus(bot, chatId, statusMsgId, "🔑 Ввод OTP...", ct);
                 otpInput.SendKeys(otp);
 
@@ -374,7 +373,7 @@ namespace VelvetVpnAutomator
                 if (confirmBtn != null) ((IJavaScriptExecutor)driver).ExecuteScript("arguments[0].click();", confirmBtn);
                 Thread.Sleep(2000);
 
-                // 11: Trial
+                // 11. АКТИВАЦИЯ ТРИАЛА (ТВОЙ КОД)
                 await EditStatus(bot, chatId, statusMsgId, "🎁 Активация триала...", ct);
                 try { driver.Manage().Window.Maximize(); } catch { }
                 if (driver.Url.Contains("/lk/welcome"))
@@ -414,7 +413,7 @@ namespace VelvetVpnAutomator
                         }
                         catch (Exception ex)
                         {
-                            Console.WriteLine($"[{chatId}] Trial warning: {ex.Message}");
+                            Console.WriteLine($"[{chatId}] Ошибка при активации: {ex.Message}");
                             driver.Navigate().Refresh();
                             Thread.Sleep(1000);
                         }
@@ -427,7 +426,7 @@ namespace VelvetVpnAutomator
                     }
                 }
 
-                // 12: Go to subscriptions
+                // 12. ПЕРЕХОД К ПОДПИСКАМ
                 await EditStatus(bot, chatId, statusMsgId, "📋 Переход к подпискам...", ct);
                 driver.Navigate().GoToUrl("https://velvetproxy.app/lk/list");
                 Thread.Sleep(800);
@@ -436,7 +435,7 @@ namespace VelvetVpnAutomator
                 ((IJavaScriptExecutor)driver).ExecuteScript("arguments[0].click();", subscriptionLink);
                 Thread.Sleep(800);
 
-                // 13: Get final link
+                // 13. ФИНАЛЬНАЯ ССЫЛКА
                 await EditStatus(bot, chatId, statusMsgId, "🔗 Получение ссылки...", ct);
                 try { driver.Manage().Window.Maximize(); } catch { }
                 var setupLink = wait.Until(d => d.FindElement(By.XPath("//a[contains(@class, 'Button-module__root') and .//span[text()='Установка и настройка']]")));
@@ -447,7 +446,7 @@ namespace VelvetVpnAutomator
 
                 Console.WriteLine($"[{chatId}] ✅ {finalLink}");
 
-                // 14: Send result with HAPP/INCY buttons
+                // 14. ОТПРАВКА В TELEGRAM С КНОПКАМИ HAPP/INCY (домен velvetproxy.app)
                 var happUrl = $"https://k.velvetproxy.app/keys/r?app=happ&k={Uri.EscapeDataString($"happ://add/{finalLink}")}";
                 var incyUrl = $"https://k.velvetproxy.app/keys/r?app=incy&k={Uri.EscapeDataString($"incy://add/{finalLink}")}";
 
@@ -486,63 +485,35 @@ namespace VelvetVpnAutomator
 
         public async Task<(string email, string token)> CreateInboxAsync()
         {
-            for (int attempt = 0; attempt < 5; attempt++)
-            {
-                try
-                {
-                    var resp = await _http.PostAsync($"{BaseUrl}/inbox", null);
-                    if (!resp.IsSuccessStatusCode) { await Task.Delay(1000); continue; }
-
-                    var json = await resp.Content.ReadAsStringAsync();
-                    if (!json.TrimStart().StartsWith("{")) { await Task.Delay(1000); continue; }
-
-                    using var doc = JsonDocument.Parse(json);
-                    var address = doc.RootElement.GetProperty("address").GetString() ?? throw new Exception("Нет адреса");
-                    var token = doc.RootElement.GetProperty("token").GetString() ?? throw new Exception("Нет токена");
-                    return (address, token);
-                }
-                catch { await Task.Delay(1000); }
-            }
-            throw new Exception("Не удалось создать почту");
+            var resp = await _http.PostAsync($"{BaseUrl}/inbox", null);
+            var json = await resp.Content.ReadAsStringAsync();
+            using var doc = JsonDocument.Parse(json);
+            return (doc.RootElement.GetProperty("address").GetString()!, doc.RootElement.GetProperty("token").GetString()!);
         }
 
         public async Task<List<TempMailMessage>> GetMessagesAsync(string token)
         {
-            try
+            _http.DefaultRequestHeaders.Authorization = new("Bearer", token);
+            var resp = await _http.GetAsync($"{BaseUrl}/messages");
+            if (!resp.IsSuccessStatusCode) return new List<TempMailMessage>();
+            var json = await resp.Content.ReadAsStringAsync();
+            using var doc = JsonDocument.Parse(json);
+            return doc.RootElement.EnumerateArray().Select(m => new TempMailMessage
             {
-                _http.DefaultRequestHeaders.Authorization = new("Bearer", token);
-                var resp = await _http.GetAsync($"{BaseUrl}/messages");
-                if (!resp.IsSuccessStatusCode) return new List<TempMailMessage>();
-
-                var json = await resp.Content.ReadAsStringAsync();
-                if (!json.TrimStart().StartsWith("[")) return new List<TempMailMessage>();
-
-                using var doc = JsonDocument.Parse(json);
-                return doc.RootElement.EnumerateArray().Select(m => new TempMailMessage
-                {
-                    Id = m.GetProperty("id").GetString() ?? "",
-                    From = m.TryGetProperty("from", out var f) ? f.GetString() ?? "" : ""
-                }).ToList();
-            }
-            catch { return new List<TempMailMessage>(); }
+                Id = m.GetProperty("id").GetString()!,
+                From = m.TryGetProperty("from", out var f) ? f.GetString() ?? "" : ""
+            }).ToList();
         }
 
         public async Task<string> GetMessageContentAsync(string token, string messageId)
         {
-            try
-            {
-                _http.DefaultRequestHeaders.Authorization = new("Bearer", token);
-                var resp = await _http.GetAsync($"{BaseUrl}/messages/{messageId}");
-                if (!resp.IsSuccessStatusCode) return "";
-
-                var json = await resp.Content.ReadAsStringAsync();
-                if (!json.TrimStart().StartsWith("{")) return "";
-
-                using var doc = JsonDocument.Parse(json);
-                return doc.RootElement.TryGetProperty("html", out var h) ? h.GetString() ?? "" :
-                       doc.RootElement.TryGetProperty("text", out var t) ? t.GetString() ?? "" : "";
-            }
-            catch { return ""; }
+            _http.DefaultRequestHeaders.Authorization = new("Bearer", token);
+            var resp = await _http.GetAsync($"{BaseUrl}/messages/{messageId}");
+            if (!resp.IsSuccessStatusCode) return "";
+            var json = await resp.Content.ReadAsStringAsync();
+            using var doc = JsonDocument.Parse(json);
+            return doc.RootElement.TryGetProperty("html", out var h) ? h.GetString() ?? "" :
+                   doc.RootElement.TryGetProperty("text", out var t) ? t.GetString() ?? "" : "";
         }
     }
 
