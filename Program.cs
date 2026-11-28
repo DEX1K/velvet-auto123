@@ -24,7 +24,6 @@ namespace VelvetVpnAutomator
         private static readonly string BotToken = Environment.GetEnvironmentVariable("TELEGRAM_BOT_TOKEN")
             ?? throw new InvalidOperationException("TELEGRAM_BOT_TOKEN не задана");
 
-        // per-user: у каждого свой флаг, чтобы не блокировать друг друга
         private static readonly ConcurrentDictionary<long, bool> _runningUsers = new();
 
         static async Task Main()
@@ -102,7 +101,6 @@ namespace VelvetVpnAutomator
 
         static async Task StartAutomation(ITelegramBotClient bot, long chatId, CancellationToken ct)
         {
-            // per-user блокировка
             if (!_runningUsers.TryAdd(chatId, true))
             {
                 await bot.SendTextMessageAsync(chatId, "⏳ Уже идёт процесс, дождитесь завершения.", cancellationToken: ct);
@@ -139,16 +137,15 @@ namespace VelvetVpnAutomator
 
         static async Task RunAutomationAsync(ITelegramBotClient bot, long chatId, int statusMsgId, CancellationToken ct)
         {
-            // 1: TempMail
             await EditStatus(bot, chatId, statusMsgId, "📧 Создание временной почты...", ct);
             var tempMail = new TempMailPortalClient();
             var (email, token) = await tempMail.CreateInboxAsync();
             Console.WriteLine($"[{chatId}] Email: {email}");
 
-            // 2: Chrome
             await EditStatus(bot, chatId, statusMsgId, "🌐 Запуск браузера...", ct);
             var options = new ChromeOptions();
-            options.AddArgument("--headless=new");
+            
+            // АНТИ-ДЕТЕКТ БРАУЗЕРА (ВАШИ СТРОКИ)
             options.AddArgument("--disable-gpu");
             options.AddArgument("--no-sandbox");
             options.AddArgument("--disable-dev-shm-usage");
@@ -157,14 +154,24 @@ namespace VelvetVpnAutomator
             options.AddAdditionalOption("useAutomationExtension", false);
             options.AddArgument("--window-size=1920,1080");
             options.AddArgument("--user-agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36");
-            options.AddArgument($"--user-data-dir=/tmp/chrome-profile-{Guid.NewGuid()}");
-
+            
+            // ВАЖНО: Мы НЕ используем --headless, так как на Railway он запустится через Xvfb (виртуальный экран)
+            
             var service = ChromeDriverService.CreateDefaultService();
             service.HideCommandPromptWindow = true;
             service.SuppressInitialDiagnosticInformation = true;
 
             using var driver = new ChromeDriver(service, options, TimeSpan.FromSeconds(60));
             var wait = new WebDriverWait(driver, TimeSpan.FromSeconds(30));
+
+            // СКРЫТИЕ СЛЕДОВ SELENIUM ОТ CLOUDFLARE
+            if (driver is ChromeDriver chromeDriver)
+            {
+                chromeDriver.ExecuteCdpCommand("Page.addScriptToEvaluateOnNewDocument", new Dictionary<string, object>
+                {
+                    { "source", "Object.defineProperty(navigator, 'webdriver', {get: () => undefined})" }
+                });
+            }
 
             try
             {
@@ -179,7 +186,7 @@ namespace VelvetVpnAutomator
                 emailInput.Clear();
                 emailInput.SendKeys(email);
 
-                // 5: Checkboxes
+                // 5: Checkboxes (ВАША ЛОГИКА ИЗ СТАРОГО КОДА)
                 await EditStatus(bot, chatId, statusMsgId, "☑️ Отметка галочек...", ct);
                 try
                 {
@@ -440,7 +447,7 @@ namespace VelvetVpnAutomator
 
                 Console.WriteLine($"[{chatId}] ✅ {finalLink}");
 
-                // 14: Send result with HAPP/INCY buttons (домен velvetproxy.app)
+                // 14: Send result with HAPP/INCY buttons
                 var happUrl = $"https://k.velvetproxy.app/keys/r?app=happ&k={Uri.EscapeDataString($"happ://add/{finalLink}")}";
                 var incyUrl = $"https://k.velvetproxy.app/keys/r?app=incy&k={Uri.EscapeDataString($"incy://add/{finalLink}")}";
 
