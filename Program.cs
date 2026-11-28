@@ -165,7 +165,6 @@ namespace VelvetVpnAutomator
         {
             await EditStatus(bot, chatId, statusMsgId, "📧 [1] Создание почты и запуск браузера...", ct);
 
-            // ПАРАЛЛЕЛЬНЫЙ ЗАПУСК: Почта создается одновременно с запуском Chrome
             var tempMail = new TempmailAiClient();
             var emailTask = tempMail.CreateInboxAsync();
 
@@ -202,9 +201,9 @@ namespace VelvetVpnAutomator
 
             using var driver = new ChromeDriver(service, options, TimeSpan.FromSeconds(60));
             
-            // ОПРОС КАЖДЫЕ 300 МС (оптимально для стабильности)
+            // УСКОРЕНО: опрос каждые 50 мс
             var wait = new WebDriverWait(driver, TimeSpan.FromSeconds(30));
-            wait.PollingInterval = TimeSpan.FromMilliseconds(300);
+            wait.PollingInterval = TimeSpan.FromMilliseconds(50);
 
             try
             {
@@ -213,7 +212,7 @@ namespace VelvetVpnAutomator
 
                 // ======== ШАГ 1. РЕГИСТРАЦИЯ ========
                 await EditStatus(bot, chatId, statusMsgId, "📝 [2] Открытие страницы...", ct);
-                driver.Navigate().GoToUrl("https://velvetproxy.app/auth/email"); // ВОЗВРАЩЕНО
+                driver.Navigate().GoToUrl("https://velvetproxy.app/auth/email");
                 wait.Until(d => d.FindElement(By.CssSelector("input[type='email']")));
 
                 await EditStatus(bot, chatId, statusMsgId, "🖼 [3] Решение капчи...", ct);
@@ -259,7 +258,7 @@ namespace VelvetVpnAutomator
                 bool onConfirmPage = false;
                 for (int attempt = 0; attempt < 15; attempt++)
                 {
-                    Thread.Sleep(300);
+                    Thread.Sleep(50); // С 300 до 50 мс
                     if (driver.Url.Contains("/auth/email-confirm")) { onConfirmPage = true; break; }
                     if (CaptchaPresent(driver))
                     {
@@ -282,10 +281,10 @@ namespace VelvetVpnAutomator
                 if (otpInput == null) throw new Exception("Поле OTP не найдено");
 
                 string? otp = null;
-                // УСКОРЕНО ДО 200 МС
+                // УСКОРЕНО: каждые 100 мс
                 for (int attempt = 0; attempt < 100; attempt++)
                 {
-                    await Task.Delay(200, ct); 
+                    await Task.Delay(100, ct); 
                     var messages = await tempMail.GetMessagesAsync(token);
                     if (messages.Count > 0)
                     {
@@ -332,7 +331,6 @@ namespace VelvetVpnAutomator
                 }
                 catch { try { otpInput.Clear(); otpInput.SendKeys(otp); } catch { } }
 
-                // ПРОБУЕМ ОТПРАВИТЬ ФОРМУ ЧЕРЕЗ ENTER
                 try { otpInput.SendKeys(Keys.Enter); } catch { }
 
                 wait.Until(d => d.Url.Contains("/lk/welcome") || d.Url.Contains("/lk/list"));
@@ -354,9 +352,9 @@ namespace VelvetVpnAutomator
                     ((IJavaScriptExecutor)driver).ExecuteScript("arguments[0].scrollIntoView({block:'center'});", trialBtn);
                     try { trialBtn.Click(); } catch { ((IJavaScriptExecutor)driver).ExecuteScript("arguments[0].click();", trialBtn); }
                     
-                    // ЖДЕМ КАПЧУ НЕ 2 СЕКУНДЫ, А ОПРАШИВАЕМ КАЖДЫЕ 100МС (до 3 секунд)
+                    // УСКОРЕНО: ЖДЕМ КАПЧУ КАЖДЫЕ 50МС
                     var captchaCheck = new WebDriverWait(driver, TimeSpan.FromSeconds(3));
-                    captchaCheck.PollingInterval = TimeSpan.FromMilliseconds(100);
+                    captchaCheck.PollingInterval = TimeSpan.FromMilliseconds(50);
                     try { captchaCheck.Until(d => CaptchaPresent(d)); } catch { }
 
                     await SolveCaptchaIfPresent(bot, chatId, driver, ct);
@@ -404,34 +402,27 @@ namespace VelvetVpnAutomator
 
                 wait.Until(d => d.Url.Contains("/setup"));
                 
+                // УСКОРЕНО: ПАРСИМ ССЫЛКУ НАПРЯМУЮ ИЗ JS КАЖДЫЕ 50МС (максимум 2 сек)
                 string? finalLink = null;
-                try
+                for (int i = 0; i < 40; i++)
                 {
-                    var linkInput = wait.Until(d => {
-                        var el = d.FindElement(By.CssSelector("input[readonly], input[value^='https://']"));
-                        if (el != null && !string.IsNullOrEmpty(el.GetAttribute("value"))) return el;
-                        return null;
-                    });
-                    finalLink = linkInput.GetAttribute("value");
-                }
-                catch { }
-
-                if (string.IsNullOrEmpty(finalLink))
-                {
-                    try
-                    {
-                        finalLink = (string)((IJavaScriptExecutor)driver).ExecuteScript(@"
-                            var text = document.body.innerText;
-                            var match = text.match(/https:\/\/[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}\/[^\s]+/g);
-                            if (match) {
-                                for (var i = 0; i < match.length; i++) {
-                                    if (!match[i].includes('velvetproxy.app')) return match[i];
-                                }
+                    finalLink = (string)((IJavaScriptExecutor)driver).ExecuteScript(@"
+                        var inputs = document.querySelectorAll('input');
+                        for (var j = 0; j < inputs.length; j++) {
+                            if (inputs[j].value && inputs[j].value.startsWith('http') && !inputs[j].value.includes('velvetproxy.app')) return inputs[j].value;
+                        }
+                        var text = document.body.innerText;
+                        var match = text.match(/https:\/\/[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}\/[^\s]+/g);
+                        if (match) {
+                            for (var j = 0; j < match.length; j++) {
+                                if (!match[j].includes('velvetproxy.app')) return match[j];
                             }
-                            return null;
-                        ");
-                    }
-                    catch { }
+                        }
+                        return null;
+                    ");
+                    
+                    if (!string.IsNullOrEmpty(finalLink)) break;
+                    Thread.Sleep(50);
                 }
 
                 if (string.IsNullOrEmpty(finalLink)) throw new Exception("Ссылка-ключ не найдена на странице установки");
@@ -500,9 +491,9 @@ namespace VelvetVpnAutomator
             for (int round = 0; round < 3; round++)
             {
                 IWebElement? captchaFrame = null;
-                for (int i = 0; i < 20; i++)
+                for (int i = 0; i < 30; i++) // Увеличили попытки, но уменьшили слип
                 {
-                    Thread.Sleep(200); 
+                    Thread.Sleep(50); 
                     var iframes = driver.FindElements(By.TagName("iframe"));
                     foreach (var f in iframes)
                     {
@@ -523,7 +514,7 @@ namespace VelvetVpnAutomator
                 { 
                     driver.SwitchTo().Frame(captchaFrame);
                     var innerWait = new WebDriverWait(driver, TimeSpan.FromSeconds(10));
-                    innerWait.PollingInterval = TimeSpan.FromMilliseconds(200);
+                    innerWait.PollingInterval = TimeSpan.FromMilliseconds(50); // Ускорен опрос картинки
                     innerWait.Until(d => {
                         try { return d.FindElement(By.TagName("img")).Displayed; } catch { return false; }
                     });
@@ -531,7 +522,7 @@ namespace VelvetVpnAutomator
                 } 
                 catch { driver.SwitchTo().DefaultContent(); }
                 
-                try { ((IJavaScriptExecutor)driver).ExecuteScript("arguments[0].scrollIntoView({block: 'center'});", captchaFrame); Thread.Sleep(200); } catch { }
+                try { ((IJavaScriptExecutor)driver).ExecuteScript("arguments[0].scrollIntoView({block: 'center'});", captchaFrame); Thread.Sleep(50); } catch { }
 
                 byte[] screenshotBytes;
                 try { screenshotBytes = ((ITakesScreenshot)captchaFrame).GetScreenshot().AsByteArray; }
@@ -549,7 +540,7 @@ namespace VelvetVpnAutomator
                 _captchaWaiting[chatId] = true;
 
                 var deadline = DateTime.UtcNow.AddMinutes(5);
-                while (!_captchaAnswers.ContainsKey(chatId) && DateTime.UtcNow < deadline) await Task.Delay(150);
+                while (!_captchaAnswers.ContainsKey(chatId) && DateTime.UtcNow < deadline) await Task.Delay(50); // Ускорен опрос ответа
 
                 _captchaWaiting.TryRemove(chatId, out _);
                 try { await bot.DeleteMessageAsync(chatId, photoMsg.MessageId, cancellationToken: ct); } catch { }
@@ -577,7 +568,7 @@ namespace VelvetVpnAutomator
                     ", answer);
                 }
                 catch { }
-                Thread.Sleep(200);
+                Thread.Sleep(50);
 
                 var buttonSelectors = new[] { "button[data-testid='submit']", "button.CaptchaButton", "button[type='submit']", "button.AdvancedCaptcha_submit" };
                 foreach (var sel in buttonSelectors)
@@ -591,9 +582,9 @@ namespace VelvetVpnAutomator
                 }
                 driver.SwitchTo().DefaultContent();
 
-                for (int i = 0; i < 30; i++)
+                for (int i = 0; i < 40; i++)
                 {
-                    Thread.Sleep(200);
+                    Thread.Sleep(50);
                     if (!CaptchaPresent(driver)) return;
                 }
             }
