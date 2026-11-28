@@ -81,7 +81,6 @@ namespace VelvetVpnAutomator
                     try { await bot.DeleteMessageAsync(chatId, msg.MessageId, cancellationToken: ct); } catch { }
                     _captchaAnswers[chatId] = text.Trim();
                     
-                    // Отправляем подтверждение и удаляем его через 1 секунду
                     var confirmMsg = await bot.SendTextMessageAsync(chatId, $"✅ Принято: {text.Trim()}", cancellationToken: ct);
                     await Task.Delay(1000, ct);
                     try { await bot.DeleteMessageAsync(chatId, confirmMsg.MessageId, cancellationToken: ct); } catch { }
@@ -106,7 +105,6 @@ namespace VelvetVpnAutomator
             if (data == "no_captcha")
             {
                 _captchaAnswers[chatId] = "__SKIP__";
-                // Отправляем сообщение о пропуске и сразу его удаляем
                 try 
                 { 
                     var skipMsg = await bot.SendTextMessageAsync(chatId, "⏭ Пропускаю капчу.", cancellationToken: ct); 
@@ -180,6 +178,8 @@ namespace VelvetVpnAutomator
             options.AddArgument("--disable-setuid-sandbox");
             options.AddArgument("--disable-dev-shm-usage");
             options.AddArgument("--disable-gpu");
+            options.AddArgument("--disable-software-rasterizer");
+            options.AddArgument("--disable-gpu-compositing");
             options.AddArgument("--renderer-process-limit=1");
             options.AddArgument("--js-flags=--max-old-space-size=128");
             options.AddArgument("--disable-extensions");
@@ -206,7 +206,10 @@ namespace VelvetVpnAutomator
             service.SuppressInitialDiagnosticInformation = true;
 
             using var driver = new ChromeDriver(service, options, TimeSpan.FromSeconds(60));
-            var wait = new WebDriverWait(driver, TimeSpan.FromSeconds(20));
+            
+            // УВЕЛИЧИЛИ ТАЙМАУТ ДО 60 СЕКУНД
+            driver.Manage().Timeouts().PageLoad = TimeSpan.FromSeconds(60);
+            var wait = new WebDriverWait(driver, TimeSpan.FromSeconds(60));
 
             try
             {
@@ -255,7 +258,6 @@ namespace VelvetVpnAutomator
                 await EditStatus(bot, chatId, statusMsgId, "📤 [6] Отправка формы...", ct);
                 emailInput.SendKeys(Keys.Enter);
 
-                // Ожидаем либо переход на confirm, либо появление капчи
                 wait.Until(d => d.Url.Contains("/auth/email-confirm") || CaptchaPresent(d));
                 
                 if (CaptchaPresent(driver))
@@ -267,7 +269,6 @@ namespace VelvetVpnAutomator
 
                 await EditStatus(bot, chatId, statusMsgId, "🔑 [7] Ожидание OTP...", ct);
 
-                // Ждем появления поля ввода OTP
                 var otpInput = wait.Until(d => {
                     try {
                         var el = d.FindElement(By.CssSelector("input[class*='input'], input[class*='field']"));
@@ -277,9 +278,10 @@ namespace VelvetVpnAutomator
                 });
 
                 string? otp = null;
-                for (int attempt = 0; attempt < 20; attempt++)
+                // УСКОРЕНО: 40 попыток по 500 мс
+                for (int attempt = 0; attempt < 40; attempt++)
                 {
-                    await Task.Delay(1000);
+                    await Task.Delay(500, ct);
                     var messages = await tempMail.GetMessagesAsync(token);
                     if (messages.Count > 0)
                     {
@@ -314,7 +316,6 @@ namespace VelvetVpnAutomator
                 }
                 catch { try { otpInput.Clear(); otpInput.SendKeys(otp); } catch { } }
 
-                // Ждем кнопку подтверждения и жмем
                 try
                 {
                     var confirmBtn = wait.Until(d => d.FindElement(By.XPath("//button[contains(., 'Подтвердить')] | //button[contains(., 'Next')] | //button[contains(., 'Продолжить')] | //button[@type='submit']")));
@@ -322,7 +323,6 @@ namespace VelvetVpnAutomator
                 }
                 catch { try { otpInput.SendKeys(Keys.Enter); } catch { } }
 
-                // Ждем перехода в личный кабинет
                 wait.Until(d => d.Url.Contains("/lk/welcome") || d.Url.Contains("/lk/list"));
 
                 // ======== ШАГ 2. АКТИВАЦИЯ ТРИАЛА ========
@@ -345,7 +345,7 @@ namespace VelvetVpnAutomator
                             ((IJavaScriptExecutor)driver).ExecuteScript("arguments[0].scrollIntoView({block:'center'});", trialBtn);
                             try { trialBtn.Click(); } catch { ((IJavaScriptExecutor)driver).ExecuteScript("arguments[0].click();", trialBtn); }
                             
-                            // Ждем либо смены URL, либо появления капчи
+                            // Ждем смены URL или исчезновения кнопки
                             wait.Until(d => d.Url.Contains("/lk/list") || CaptchaPresent(d) || !d.PageSource.Contains("Начать пробную"));
                             
                             if (CaptchaPresent(driver)) 
@@ -365,35 +365,34 @@ namespace VelvetVpnAutomator
                 driver.Navigate().GoToUrl("https://velvetproxy.app/lk/list");
                 
                 // Ждем загрузки списка подписок
-                var subLink = wait.Until(d => {
-                    try { return d.FindElement(By.XPath("//*[contains(text(), 'Подписка #')]/ancestor::a | //*[contains(text(), 'Подписка #')]/ancestor::div[contains(@class, 'NavListItem')]")); }
-                    catch { return null; }
-                });
-
+                wait.Until(d => d.FindElement(By.XPath("//*[contains(text(), 'Подписка #')]")));
+                var subLink = driver.FindElement(By.XPath("//*[contains(text(), 'Подписка #')]"));
                 ((IJavaScriptExecutor)driver).ExecuteScript("arguments[0].scrollIntoView({block:'center'});", subLink);
                 try { subLink.Click(); } catch { ((IJavaScriptExecutor)driver).ExecuteScript("arguments[0].click();", subLink); }
                 
-                // Ждем загрузки страницы подписки и кнопки настройки
+                // Ждем перехода на страницу конкретной подписки
+                wait.Until(d => d.Url.Contains("/lk/subscription/"));
+
                 var setupBtn = wait.Until(d => {
                     try { return d.FindElement(By.XPath("//*[contains(text(), 'Установка и настройка')]")); }
                     catch { return null; }
                 });
-
                 ((IJavaScriptExecutor)driver).ExecuteScript("arguments[0].scrollIntoView({block:'center'});", setupBtn);
                 try { setupBtn.Click(); } catch { ((IJavaScriptExecutor)driver).ExecuteScript("arguments[0].click();", setupBtn); }
 
-                // Ждем загрузки страницы /setup и появления текста ключа
+                // Ждем страницу /setup
                 wait.Until(d => d.Url.Contains("/setup"));
+                
+                // Ждем появления самого поля с ключом (на скриншоте 5 это поле с текстом ссылки)
+                wait.Until(d => d.FindElement(By.XPath("//input[@readonly] | //input[contains(@class, 'input')]")));
 
                 string? finalLink = null;
                 try
                 {
                     finalLink = (string)((IJavaScriptExecutor)driver).ExecuteScript(@"
-                        var input = document.querySelector('input[readonly]');
-                        if (input && input.value && input.value.startsWith('http')) return input.value;
-                        var links = document.querySelectorAll('a');
-                        for (var i = 0; i < links.length; i++) {
-                            if (links[i].href && links[i].href.startsWith('http') && !links[i].href.includes('velvetproxy.app')) return links[i].href;
+                        var inputs = document.querySelectorAll('input');
+                        for (var i = 0; i < inputs.length; i++) {
+                            if (inputs[i].value && inputs[i].value.startsWith('http')) return inputs[i].value;
                         }
                         var text = document.body.innerText;
                         var match = text.match(/https:\/\/[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}\/[^\s]+/g);
@@ -413,7 +412,6 @@ namespace VelvetVpnAutomator
                 Console.WriteLine($"[{chatId}] Финальный ключ: {finalLink}");
 
                 // ======== ШАГ 4. ОТПРАВКА В ТГ ========
-                // Используем ту самую рабочую схему с сайта velvetproxy (через wildplum.site)
                 var happUrl = $"https://wildplum.site/r?app=happ&k={Uri.EscapeDataString($"happ://add/{finalLink}")}";
 
                 var keyboard = new InlineKeyboardMarkup(new[]
