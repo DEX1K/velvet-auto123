@@ -291,7 +291,6 @@ namespace VelvetVpnAutomator
                 if (otpInput == null) throw new Exception("Поле OTP не найдено");
 
                 string? otp = null;
-                // Ускорено до 300 мс
                 for (int attempt = 0; attempt < 40; attempt++)
                 {
                     await Task.Delay(300, ct); 
@@ -366,7 +365,6 @@ namespace VelvetVpnAutomator
                 }
                 if (!submitted) { try { otpInput.SendKeys(Keys.Enter); } catch { } }
                 
-                // УМНОЕ ОЖИДАНИЕ (не спим 1.5 сек, а ждем загрузки)
                 wait.Until(d => d.Url.Contains("/lk/welcome") || d.Url.Contains("/lk/list"));
 
                 // ======== ШАГ 3. АКТИВАЦИЯ ТРИАЛА ========
@@ -374,62 +372,39 @@ namespace VelvetVpnAutomator
                 
                 if (driver.Url.Contains("/lk/welcome"))
                 {
-                    bool trialActivated = false;
-                    for (int attempt = 0; attempt < 5 && !trialActivated; attempt++)
+                    // Ждем появления кнопки по точному XPath
+                    var trialBtn = wait.Until(d => {
+                        try {
+                            var el = d.FindElement(By.XPath("//div[contains(@class, 'Button-module__root') and .//span[contains(text(), 'Начать пробную подписку')]]"));
+                            if (el.Displayed && el.Enabled) return el;
+                        } catch {}
+                        return null;
+                    });
+
+                    if (trialBtn == null) throw new Exception("Кнопка триала не найдена");
+
+                    ((IJavaScriptExecutor)driver).ExecuteScript("arguments[0].scrollIntoView({block:'center'});", trialBtn);
+                    Thread.Sleep(300);
+                    try { trialBtn.Click(); } catch { ((IJavaScriptExecutor)driver).ExecuteScript("arguments[0].click();", trialBtn); }
+                    
+                    Console.WriteLine($"[{chatId}] [ТРИАЛ] Кнопка нажата. Ждем капчу или переход...");
+                    
+                    // ЖДЕМ 2 СЕКУНДЫ, ЧТОБЫ КАПЧА УСПЕЛА ЗАГРУЗИТЬСЯ
+                    Thread.Sleep(2000);
+
+                    // ПРИНУДИТЕЛЬНО ВЫЗЫВАЕМ РЕШЕНИЕ КАПЧИ (если её нет, метод сам выйдет)
+                    await SolveCaptchaIfPresent(bot, chatId, driver, ct);
+
+                    // Ждем смены страницы (убираем тупой Sleep(4000))
+                    try
                     {
-                        try
-                        {
-                            if (CaptchaPresent(driver)) { await SolveCaptchaIfPresent(bot, chatId, driver, ct); Thread.Sleep(500); }
-
-                            // Ждем появления кнопки по точному XPath
-                            var trialBtn = wait.Until(d => {
-                                try {
-                                    var el = d.FindElement(By.XPath("//div[contains(@class, 'Button-module__root') and .//span[contains(text(), 'Начать пробную подписку')]]"));
-                                    if (el.Displayed && el.Enabled) return el;
-                                } catch {}
-                                return null;
-                            });
-
-                            if (trialBtn == null) throw new Exception("Кнопка триала не найдена");
-
-                            ((IJavaScriptExecutor)driver).ExecuteScript("arguments[0].scrollIntoView({block:'center'});", trialBtn);
-                            Thread.Sleep(300);
-                            try { trialBtn.Click(); } catch { ((IJavaScriptExecutor)driver).ExecuteScript("arguments[0].click();", trialBtn); }
-                            
-                            Console.WriteLine($"[{chatId}] [ТРИАЛ] Кнопка нажата. Ждем перехода...");
-                            
-                            // Ждем смены страницы (убираем тупой Sleep(4000))
-                            try
-                            {
-                                wait.Until(d => d.Url.Contains("/lk/list") || CaptchaPresent(d) || !d.PageSource.Contains("Начать пробную подписку"));
-                            }
-                            catch { Thread.Sleep(1000); }
-
-                            if (CaptchaPresent(driver)) { await SolveCaptchaIfPresent(bot, chatId, driver, ct); Thread.Sleep(1000); }
-
-                            if (driver.Url.Contains("/lk/list") || !driver.Url.Contains("/lk/welcome")) 
-                            { 
-                                trialActivated = true; 
-                                break; 
-                            }
-                            
-                            var stillThere = driver.FindElements(By.XPath("//div[contains(@class, 'Button-module__root') and .//span[contains(text(), 'Начать пробную подписку')]]")).Any(e => e.Displayed);
-                            if (!stillThere) 
-                            { 
-                                trialActivated = true; 
-                                break; 
-                            }
-                        }
-                        catch (Exception ex) 
-                        { 
-                            Console.WriteLine($"[{chatId}] [ТРИАЛ] Ошибка: {ex.Message}");
-                            Thread.Sleep(500); 
-                        }
+                        wait.Until(d => d.Url.Contains("/lk/list") || !d.PageSource.Contains("Начать пробную подписку"));
                     }
-
-                    // ЕСЛИ ТРИАЛ НЕ АКТИВИРОВАН - ВЫЗЫВАЕМ ОШИБКУ (чтобы не идти на пустой /lk/list)
-                    if (!trialActivated)
-                        throw new Exception("Не удалось нажать 'Начать пробную подписку' за 5 попыток");
+                    catch 
+                    { 
+                        if (driver.Url.Contains("/lk/welcome"))
+                            throw new Exception("Не удалось перейти на /lk/list после активации триала. Возможно, капча не пройдена.");
+                    }
                 }
 
                 // ======== ШАГ 4. ССЫЛКА ========
@@ -578,9 +553,10 @@ namespace VelvetVpnAutomator
             for (int round = 0; round < 3; round++)
             {
                 IWebElement? captchaFrame = null;
-                for (int i = 0; i < 10; i++)
+                // УВЕЛИЧИЛИ ОЖИДАНИЕ ДО 10 СЕКУНД, ЧТОБЫ КАПЧА УСПЕЛА ОТРИСОВАТЬСЯ
+                for (int i = 0; i < 20; i++)
                 {
-                    Thread.Sleep(200); 
+                    Thread.Sleep(500); 
                     var iframes = driver.FindElements(By.TagName("iframe"));
                     foreach (var f in iframes)
                     {
