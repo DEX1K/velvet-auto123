@@ -1,13 +1,11 @@
 using OpenQA.Selenium;
 using OpenQA.Selenium.Chrome;
 using OpenQA.Selenium.Support.UI;
-using OpenQA.Selenium.Interactions;
 using System;
 using System.IO;
 using System.Net.Http;
 using System.Text;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Collections.Concurrent;
@@ -207,7 +205,6 @@ namespace VelvetVpnAutomator
 
             using var driver = new ChromeDriver(service, options, TimeSpan.FromSeconds(60));
             
-            // УВЕЛИЧИЛИ ТАЙМАУТ ДО 60 СЕКУНД
             driver.Manage().Timeouts().PageLoad = TimeSpan.FromSeconds(60);
             var wait = new WebDriverWait(driver, TimeSpan.FromSeconds(60));
 
@@ -278,7 +275,6 @@ namespace VelvetVpnAutomator
                 });
 
                 string? otp = null;
-                // УСКОРЕНО: 40 попыток по 500 мс
                 for (int attempt = 0; attempt < 40; attempt++)
                 {
                     await Task.Delay(500, ct);
@@ -345,7 +341,6 @@ namespace VelvetVpnAutomator
                             ((IJavaScriptExecutor)driver).ExecuteScript("arguments[0].scrollIntoView({block:'center'});", trialBtn);
                             try { trialBtn.Click(); } catch { ((IJavaScriptExecutor)driver).ExecuteScript("arguments[0].click();", trialBtn); }
                             
-                            // Ждем смены URL или исчезновения кнопки
                             wait.Until(d => d.Url.Contains("/lk/list") || CaptchaPresent(d) || !d.PageSource.Contains("Начать пробную"));
                             
                             if (CaptchaPresent(driver)) 
@@ -353,7 +348,6 @@ namespace VelvetVpnAutomator
                                 await SolveCaptchaIfPresent(bot, chatId, driver, ct); 
                                 wait.Until(d => d.Url.Contains("/lk/list") || !d.PageSource.Contains("Начать пробную"));
                             }
-
                             trialActivated = true;
                         }
                         catch { trialActivated = true; }
@@ -365,26 +359,65 @@ namespace VelvetVpnAutomator
                 driver.Navigate().GoToUrl("https://velvetproxy.app/lk/list");
                 
                 // Ждем загрузки списка подписок
-                wait.Until(d => d.FindElement(By.XPath("//*[contains(text(), 'Подписка #')]")));
-                var subLink = driver.FindElement(By.XPath("//*[contains(text(), 'Подписка #')]"));
+                IWebElement? subLink = null;
+                try
+                {
+                    subLink = wait.Until(d => {
+                        try {
+                            var el = d.FindElement(By.CssSelector("a[href*='/lk/subscription/']"));
+                            if (el.Displayed) return el;
+                        } catch {}
+                        return null;
+                    });
+                }
+                catch (WebDriverTimeoutException)
+                {
+                    // При ошибке отправляем скриншот в ТГ
+                    var screenshot = ((ITakesScreenshot)driver).GetScreenshot();
+                    using (var ms = new MemoryStream(screenshot.AsByteArray))
+                    {
+                        await bot.SendPhotoAsync(chatId, new InputFileStream(ms, "error_list.png"), caption: "❌ Не удалось найти ссылку на подписку на странице /lk/list. Вот как выглядит страница:", cancellationToken: ct);
+                    }
+                    throw new Exception("Не найдена подписка на странице /lk/list (таймаут).");
+                }
+
                 ((IJavaScriptExecutor)driver).ExecuteScript("arguments[0].scrollIntoView({block:'center'});", subLink);
                 try { subLink.Click(); } catch { ((IJavaScriptExecutor)driver).ExecuteScript("arguments[0].click();", subLink); }
                 
                 // Ждем перехода на страницу конкретной подписки
                 wait.Until(d => d.Url.Contains("/lk/subscription/"));
 
-                var setupBtn = wait.Until(d => {
-                    try { return d.FindElement(By.XPath("//*[contains(text(), 'Установка и настройка')]")); }
-                    catch { return null; }
-                });
+                IWebElement? setupBtn = null;
+                try
+                {
+                    setupBtn = wait.Until(d => {
+                        try {
+                            var el = d.FindElement(By.CssSelector("a[href*='/setup']"));
+                            if (el.Displayed) return el;
+                        } catch {}
+                        try {
+                            var el2 = d.FindElement(By.XPath("//*[contains(text(), 'Установка и настройка')]"));
+                            if (el2.Displayed) return el2;
+                        } catch {}
+                        return null;
+                    });
+                }
+                catch (WebDriverTimeoutException)
+                {
+                    var screenshot = ((ITakesScreenshot)driver).GetScreenshot();
+                    using (var ms = new MemoryStream(screenshot.AsByteArray))
+                    {
+                        await bot.SendPhotoAsync(chatId, new InputFileStream(ms, "error_sub.png"), caption: "❌ Не удалось найти кнопку 'Установка и настройка' на странице подписки. Вот как выглядит страница:", cancellationToken: ct);
+                    }
+                    throw new Exception("Не найдена кнопка настройки (таймаут).");
+                }
+
                 ((IJavaScriptExecutor)driver).ExecuteScript("arguments[0].scrollIntoView({block:'center'});", setupBtn);
                 try { setupBtn.Click(); } catch { ((IJavaScriptExecutor)driver).ExecuteScript("arguments[0].click();", setupBtn); }
 
-                // Ждем страницу /setup
+                // Ждем страницу /setup и появления ссылки
                 wait.Until(d => d.Url.Contains("/setup"));
-                
-                // Ждем появления самого поля с ключом (на скриншоте 5 это поле с текстом ссылки)
-                wait.Until(d => d.FindElement(By.XPath("//input[@readonly] | //input[contains(@class, 'input')]")));
+                Thread.Sleep(1500); // Небольшая пауза для прогрузки React
 
                 string? finalLink = null;
                 try
@@ -407,7 +440,14 @@ namespace VelvetVpnAutomator
                 catch { }
 
                 if (string.IsNullOrEmpty(finalLink))
+                {
+                    var screenshot = ((ITakesScreenshot)driver).GetScreenshot();
+                    using (var ms = new MemoryStream(screenshot.AsByteArray))
+                    {
+                        await bot.SendPhotoAsync(chatId, new InputFileStream(ms, "error_setup.png"), caption: "❌ Кнопка нажата, но ссылка на странице не найдена. Вот как выглядит страница:", cancellationToken: ct);
+                    }
                     throw new Exception("Ссылка-ключ не найдена на странице установки");
+                }
 
                 Console.WriteLine($"[{chatId}] Финальный ключ: {finalLink}");
 
