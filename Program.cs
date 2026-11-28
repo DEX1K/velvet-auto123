@@ -6,6 +6,7 @@ using System.IO;
 using System.Net.Http;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Collections.Concurrent;
@@ -275,18 +276,31 @@ namespace VelvetVpnAutomator
                 });
 
                 string? otp = null;
-                for (int attempt = 0; attempt < 40; attempt++)
+                // ВОЗВРАЩАЕМ СТАРУЮ ЛОГИКУ С РЕГУЛЯРКОЙ
+                for (int attempt = 0; attempt < 30; attempt++)
                 {
-                    await Task.Delay(500, ct);
+                    await Task.Delay(1000, ct); 
                     var messages = await tempMail.GetMessagesAsync(token);
                     if (messages.Count > 0)
                     {
                         var msg = messages[0];
+                        // 1. Пытаемся взять готовый код (быстро)
                         if (!string.IsNullOrEmpty(msg.VerificationCode) && msg.VerificationCode != "180831" && msg.VerificationCode != "000000")
                         {
                             otp = msg.VerificationCode;
                             break;
                         }
+
+                        // 2. Если кода нет, парсим тело письма регуляркой (надежно)
+                        var body = await tempMail.GetMessageContentAsync(token, msg.Id);
+                        var cleaned = body.Replace("\n", " ").Replace("\r", " ").Replace("\t", " ");
+                        var matches = Regex.Matches(cleaned, @"\b(\d{6})\b");
+                        foreach (Match m in matches)
+                        {
+                            string candidate = m.Groups[1].Value;
+                            if (candidate != "180831" && candidate != "000000") { otp = candidate; break; }
+                        }
+                        if (!string.IsNullOrEmpty(otp)) break;
                     }
                 }
                 if (string.IsNullOrEmpty(otp)) throw new Exception("OTP не получен");
@@ -372,7 +386,6 @@ namespace VelvetVpnAutomator
                 }
                 catch (WebDriverTimeoutException)
                 {
-                    // При ошибке отправляем скриншот в ТГ
                     var screenshot = ((ITakesScreenshot)driver).GetScreenshot();
                     using (var ms = new MemoryStream(screenshot.AsByteArray))
                     {
@@ -415,9 +428,9 @@ namespace VelvetVpnAutomator
                 ((IJavaScriptExecutor)driver).ExecuteScript("arguments[0].scrollIntoView({block:'center'});", setupBtn);
                 try { setupBtn.Click(); } catch { ((IJavaScriptExecutor)driver).ExecuteScript("arguments[0].click();", setupBtn); }
 
-                // Ждем страницу /setup и появления ссылки
+                // Ждем страницу /setup
                 wait.Until(d => d.Url.Contains("/setup"));
-                Thread.Sleep(1500); // Небольшая пауза для прогрузки React
+                Thread.Sleep(1000); 
 
                 string? finalLink = null;
                 try
@@ -517,6 +530,18 @@ namespace VelvetVpnAutomator
 
                 if (captchaFrame == null) return;
 
+                // ЖДЕМ, ПОКА ВНУТРИ IFRAME ЗАГРУЗИТСЯ КАРТИНКА
+                try 
+                { 
+                    driver.SwitchTo().Frame(captchaFrame);
+                    var innerWait = new WebDriverWait(driver, TimeSpan.FromSeconds(10));
+                    innerWait.Until(d => {
+                        try { return d.FindElement(By.TagName("img")).Displayed; } catch { return false; }
+                    });
+                    driver.SwitchTo().DefaultContent();
+                } 
+                catch { driver.SwitchTo().DefaultContent(); }
+                
                 try { ((IJavaScriptExecutor)driver).ExecuteScript("arguments[0].scrollIntoView({block: 'center'});", captchaFrame); Thread.Sleep(300); } catch { }
 
                 byte[] screenshotBytes;
@@ -658,7 +683,22 @@ namespace VelvetVpnAutomator
             return messages;
         }
 
-        public Task<string> GetMessageContentAsync(string token, string messageId) => Task.FromResult("");
+        // ВОЗВРАЩАЕМ МЕТОД ЧТЕНИЯ ТЕЛА ПИСЬМА
+        public async Task<string> GetMessageContentAsync(string token, string messageId)
+        {
+            var request = new HttpRequestMessage(HttpMethod.Get, $"{BaseUrl}/messages/{messageId}");
+            request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
+            
+            var response = await _http.SendAsync(request);
+            if (!response.IsSuccessStatusCode) return "";
+
+            var json = await response.Content.ReadAsStringAsync();
+            using var doc = JsonDocument.Parse(json);
+            
+            return doc.RootElement.TryGetProperty("text", out var t) ? t.GetString() ?? "" :
+                   doc.RootElement.TryGetProperty("html", out var h) ? h.GetString() ?? "" :
+                   doc.RootElement.TryGetProperty("body", out var b) ? b.GetString() ?? "" : "";
+        }
     }
 
     public class TempMailMessage
