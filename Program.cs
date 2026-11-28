@@ -194,6 +194,9 @@ namespace VelvetVpnAutomator
             options.AddArgument($"--user-data-dir=/tmp/chrome-profile-{Guid.NewGuid()}");
             options.AddArgument("--lang=ru-RU");
             options.AddArgument("--accept-lang=ru-RU,ru");
+            
+            // МЕГА-УСКОРЕНИЕ: Не ждем загрузки всех картинок и скриптов
+            options.PageLoadStrategy = PageLoadStrategy.Eager;
 
             var service = ChromeDriverService.CreateDefaultService();
             service.HideCommandPromptWindow = true;
@@ -201,7 +204,6 @@ namespace VelvetVpnAutomator
 
             using var driver = new ChromeDriver(service, options, TimeSpan.FromSeconds(60));
             
-            // УСКОРЕНО: опрос каждые 50 мс
             var wait = new WebDriverWait(driver, TimeSpan.FromSeconds(30));
             wait.PollingInterval = TimeSpan.FromMilliseconds(50);
 
@@ -258,7 +260,7 @@ namespace VelvetVpnAutomator
                 bool onConfirmPage = false;
                 for (int attempt = 0; attempt < 15; attempt++)
                 {
-                    Thread.Sleep(50); // С 300 до 50 мс
+                    Thread.Sleep(50);
                     if (driver.Url.Contains("/auth/email-confirm")) { onConfirmPage = true; break; }
                     if (CaptchaPresent(driver))
                     {
@@ -281,7 +283,6 @@ namespace VelvetVpnAutomator
                 if (otpInput == null) throw new Exception("Поле OTP не найдено");
 
                 string? otp = null;
-                // УСКОРЕНО: каждые 100 мс
                 for (int attempt = 0; attempt < 100; attempt++)
                 {
                     await Task.Delay(100, ct); 
@@ -335,7 +336,7 @@ namespace VelvetVpnAutomator
 
                 wait.Until(d => d.Url.Contains("/lk/welcome") || d.Url.Contains("/lk/list"));
 
-                // ======== ШАГ 3. АКТИВАЦИЯ ТРИАЛА ========
+                // ======== ШАГ 3. АКТИВАЦИЯ ТРИАЛА (И КАПЧА ПОСЛЕ НЕГО) ========
                 await EditStatus(bot, chatId, statusMsgId, "🎁 [7] Активация триала...", ct);
                 
                 if (driver.Url.Contains("/lk/welcome"))
@@ -352,11 +353,21 @@ namespace VelvetVpnAutomator
                     ((IJavaScriptExecutor)driver).ExecuteScript("arguments[0].scrollIntoView({block:'center'});", trialBtn);
                     try { trialBtn.Click(); } catch { ((IJavaScriptExecutor)driver).ExecuteScript("arguments[0].click();", trialBtn); }
                     
-                    // УСКОРЕНО: ЖДЕМ КАПЧУ КАЖДЫЕ 50МС
-                    var captchaCheck = new WebDriverWait(driver, TimeSpan.FromSeconds(3));
-                    captchaCheck.PollingInterval = TimeSpan.FromMilliseconds(50);
-                    try { captchaCheck.Until(d => CaptchaPresent(d)); } catch { }
+                    Console.WriteLine($"[{chatId}] [ТРИАЛ] Кнопка нажата. Ждем капчу (до 10 сек)...");
 
+                    // ЖДЕМ КАПЧУ ДО 10 СЕКУНД (проверяя каждые 100мс)
+                    var captchaWait = new WebDriverWait(driver, TimeSpan.FromSeconds(10));
+                    captchaWait.PollingInterval = TimeSpan.FromMilliseconds(100);
+                    try 
+                    { 
+                        captchaWait.Until(d => CaptchaPresent(d)); 
+                    } 
+                    catch (WebDriverTimeoutException) 
+                    { 
+                        Console.WriteLine($"[{chatId}] [ТРИАЛ] Капча не появилась за 10 сек. Возможно, её нет.");
+                    }
+
+                    // Если капча есть — решаем её
                     await SolveCaptchaIfPresent(bot, chatId, driver, ct);
 
                     try
@@ -402,27 +413,29 @@ namespace VelvetVpnAutomator
 
                 wait.Until(d => d.Url.Contains("/setup"));
                 
-                // УСКОРЕНО: ПАРСИМ ССЫЛКУ НАПРЯМУЮ ИЗ JS КАЖДЫЕ 50МС (максимум 2 сек)
+                // МГНОВЕННОЕ ПОЛУЧЕНИЕ ССЫЛКИ
                 string? finalLink = null;
                 for (int i = 0; i < 40; i++)
                 {
                     finalLink = (string)((IJavaScriptExecutor)driver).ExecuteScript(@"
-                        var inputs = document.querySelectorAll('input');
-                        for (var j = 0; j < inputs.length; j++) {
-                            if (inputs[j].value && inputs[j].value.startsWith('http') && !inputs[j].value.includes('velvetproxy.app')) return inputs[j].value;
+                        var btn = document.querySelector('button[aria-label=""Скопировать""]');
+                        if (btn && btn.parentElement) {
+                            var text = btn.parentElement.innerText;
+                            var match = text.match(/https:\/\/[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}\/[^\s]+/g);
+                            if (match) return match[0];
                         }
-                        var text = document.body.innerText;
-                        var match = text.match(/https:\/\/[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}\/[^\s]+/g);
-                        if (match) {
-                            for (var j = 0; j < match.length; j++) {
-                                if (!match[j].includes('velvetproxy.app')) return match[j];
+                        var bodyText = document.body.innerText;
+                        var match2 = bodyText.match(/https:\/\/[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}\/[^\s]+/g);
+                        if (match2) {
+                            for (var j = 0; j < match2.length; j++) {
+                                if (!match2[j].includes('velvetproxy.app')) return match2[j];
                             }
                         }
                         return null;
                     ");
                     
                     if (!string.IsNullOrEmpty(finalLink)) break;
-                    Thread.Sleep(50);
+                    Thread.Sleep(50); 
                 }
 
                 if (string.IsNullOrEmpty(finalLink)) throw new Exception("Ссылка-ключ не найдена на странице установки");
@@ -491,7 +504,7 @@ namespace VelvetVpnAutomator
             for (int round = 0; round < 3; round++)
             {
                 IWebElement? captchaFrame = null;
-                for (int i = 0; i < 30; i++) // Увеличили попытки, но уменьшили слип
+                for (int i = 0; i < 30; i++) 
                 {
                     Thread.Sleep(50); 
                     var iframes = driver.FindElements(By.TagName("iframe"));
@@ -514,7 +527,7 @@ namespace VelvetVpnAutomator
                 { 
                     driver.SwitchTo().Frame(captchaFrame);
                     var innerWait = new WebDriverWait(driver, TimeSpan.FromSeconds(10));
-                    innerWait.PollingInterval = TimeSpan.FromMilliseconds(50); // Ускорен опрос картинки
+                    innerWait.PollingInterval = TimeSpan.FromMilliseconds(50); 
                     innerWait.Until(d => {
                         try { return d.FindElement(By.TagName("img")).Displayed; } catch { return false; }
                     });
@@ -540,7 +553,7 @@ namespace VelvetVpnAutomator
                 _captchaWaiting[chatId] = true;
 
                 var deadline = DateTime.UtcNow.AddMinutes(5);
-                while (!_captchaAnswers.ContainsKey(chatId) && DateTime.UtcNow < deadline) await Task.Delay(50); // Ускорен опрос ответа
+                while (!_captchaAnswers.ContainsKey(chatId) && DateTime.UtcNow < deadline) await Task.Delay(50); 
 
                 _captchaWaiting.TryRemove(chatId, out _);
                 try { await bot.DeleteMessageAsync(chatId, photoMsg.MessageId, cancellationToken: ct); } catch { }
