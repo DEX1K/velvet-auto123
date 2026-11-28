@@ -276,7 +276,6 @@ namespace VelvetVpnAutomator
                 });
 
                 string? otp = null;
-                // ВОЗВРАЩАЕМ СТАРУЮ ЛОГИКУ С РЕГУЛЯРКОЙ
                 for (int attempt = 0; attempt < 30; attempt++)
                 {
                     await Task.Delay(1000, ct); 
@@ -284,14 +283,12 @@ namespace VelvetVpnAutomator
                     if (messages.Count > 0)
                     {
                         var msg = messages[0];
-                        // 1. Пытаемся взять готовый код (быстро)
                         if (!string.IsNullOrEmpty(msg.VerificationCode) && msg.VerificationCode != "180831" && msg.VerificationCode != "000000")
                         {
                             otp = msg.VerificationCode;
                             break;
                         }
 
-                        // 2. Если кода нет, парсим тело письма регуляркой (надежно)
                         var body = await tempMail.GetMessageContentAsync(token, msg.Id);
                         var cleaned = body.Replace("\n", " ").Replace("\r", " ").Replace("\t", " ");
                         var matches = Regex.Matches(cleaned, @"\b(\d{6})\b");
@@ -347,20 +344,27 @@ namespace VelvetVpnAutomator
                         {
                             if (CaptchaPresent(driver)) { await SolveCaptchaIfPresent(bot, chatId, driver, ct); }
 
-                            IWebElement? trialBtn = null;
-                            try { trialBtn = driver.FindElement(By.XPath("//*[contains(text(), 'Начать пробную')]")); } catch { }
+                            // НАДЕЖНЫЙ КЛИК ЧЕРЕЗ JS (ищем кнопку по тексту)
+                            bool clicked = (bool)((IJavaScriptExecutor)driver).ExecuteScript(@"
+                                var elements = document.querySelectorAll('button, a, div');
+                                for (var i = 0; i < elements.length; i++) {
+                                    if (elements[i].innerText && elements[i].innerText.includes('Начать пробную подписку')) {
+                                        elements[i].click();
+                                        return true;
+                                    }
+                                }
+                                return false;
+                            ");
 
-                            if (trialBtn == null) { trialActivated = true; break; }
+                            if (!clicked) { trialActivated = true; break; }
 
-                            ((IJavaScriptExecutor)driver).ExecuteScript("arguments[0].scrollIntoView({block:'center'});", trialBtn);
-                            try { trialBtn.Click(); } catch { ((IJavaScriptExecutor)driver).ExecuteScript("arguments[0].click();", trialBtn); }
-                            
-                            wait.Until(d => d.Url.Contains("/lk/list") || CaptchaPresent(d) || !d.PageSource.Contains("Начать пробную"));
+                            // Ждем либо смены URL, либо появления капчи
+                            wait.Until(d => d.Url.Contains("/lk/list") || CaptchaPresent(d) || !d.PageSource.Contains("Начать пробную подписку"));
                             
                             if (CaptchaPresent(driver)) 
                             { 
                                 await SolveCaptchaIfPresent(bot, chatId, driver, ct); 
-                                wait.Until(d => d.Url.Contains("/lk/list") || !d.PageSource.Contains("Начать пробную"));
+                                wait.Until(d => d.Url.Contains("/lk/list") || !d.PageSource.Contains("Начать пробную подписку"));
                             }
                             trialActivated = true;
                         }
@@ -371,8 +375,9 @@ namespace VelvetVpnAutomator
                 // ======== ШАГ 3. ПОДПИСКА И НАСТРОЙКА ========
                 await EditStatus(bot, chatId, statusMsgId, "🔗 [9] Получение ключа...", ct);
                 driver.Navigate().GoToUrl("https://velvetproxy.app/lk/list");
+                Thread.Sleep(2000); // Даем странице время отрисоваться
                 
-                // Ждем загрузки списка подписок
+                // Ждем загрузки списка подписок (ищем ссылку, ведущую на подписку)
                 IWebElement? subLink = null;
                 try
                 {
@@ -400,6 +405,7 @@ namespace VelvetVpnAutomator
                 // Ждем перехода на страницу конкретной подписки
                 wait.Until(d => d.Url.Contains("/lk/subscription/"));
 
+                // Ищем кнопку "Установка и настройка" (обычно это ссылка с href, содержащим /setup)
                 IWebElement? setupBtn = null;
                 try
                 {
@@ -430,27 +436,35 @@ namespace VelvetVpnAutomator
 
                 // Ждем страницу /setup
                 wait.Until(d => d.Url.Contains("/setup"));
-                Thread.Sleep(1000); 
+                Thread.Sleep(1500); 
 
+                // БЕРЕМ ССЫЛКУ ПРЯМО ИЗ ПОЛЯ ВВОДА (на скриншоте 5 это поле с текстом ссылки)
                 string? finalLink = null;
                 try
                 {
-                    finalLink = (string)((IJavaScriptExecutor)driver).ExecuteScript(@"
-                        var inputs = document.querySelectorAll('input');
-                        for (var i = 0; i < inputs.length; i++) {
-                            if (inputs[i].value && inputs[i].value.startsWith('http')) return inputs[i].value;
-                        }
-                        var text = document.body.innerText;
-                        var match = text.match(/https:\/\/[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}\/[^\s]+/g);
-                        if (match) {
-                            for (var i = 0; i < match.length; i++) {
-                                if (!match[i].includes('velvetproxy.app')) return match[i];
-                            }
-                        }
-                        return null;
-                    ");
+                    var linkInput = wait.Until(d => d.FindElement(By.CssSelector("input[readonly], input[value^='https://']")));
+                    finalLink = linkInput.GetAttribute("value");
                 }
                 catch { }
+
+                // Если из инпута не получилось, парсим страницу
+                if (string.IsNullOrEmpty(finalLink))
+                {
+                    try
+                    {
+                        finalLink = (string)((IJavaScriptExecutor)driver).ExecuteScript(@"
+                            var text = document.body.innerText;
+                            var match = text.match(/https:\/\/[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}\/[^\s]+/g);
+                            if (match) {
+                                for (var i = 0; i < match.length; i++) {
+                                    if (!match[i].includes('velvetproxy.app')) return match[i];
+                                }
+                            }
+                            return null;
+                        ");
+                    }
+                    catch { }
+                }
 
                 if (string.IsNullOrEmpty(finalLink))
                 {
@@ -530,7 +544,7 @@ namespace VelvetVpnAutomator
 
                 if (captchaFrame == null) return;
 
-                // ЖДЕМ, ПОКА ВНУТРИ IFRAME ЗАГРУЗИТСЯ КАРТИНКА
+                // ЖДЕМ ЗАГРУЗКИ КАРТИНКИ ВНУТРИ IFRAME
                 try 
                 { 
                     driver.SwitchTo().Frame(captchaFrame);
@@ -683,7 +697,6 @@ namespace VelvetVpnAutomator
             return messages;
         }
 
-        // ВОЗВРАЩАЕМ МЕТОД ЧТЕНИЯ ТЕЛА ПИСЬМА
         public async Task<string> GetMessageContentAsync(string token, string messageId)
         {
             var request = new HttpRequestMessage(HttpMethod.Get, $"{BaseUrl}/messages/{messageId}");
