@@ -86,7 +86,6 @@ namespace VelvetVpnAutomator
                 // Логика ввода капчи для конкретного пользователя
                 if (_captchaWaiting.ContainsKey(chatId) && _captchaWaiting[chatId])
                 {
-                    // Удаляем сообщение пользователя с ответом
                     try { await bot.DeleteMessageAsync(chatId, msg.MessageId, cancellationToken: ct); } catch { }
 
                     Console.WriteLine($"[КАПЧА] ПРИНЯТ ответ от {chatId}: '{text.Trim()}'");
@@ -332,7 +331,8 @@ namespace VelvetVpnAutomator
                     var messages = await tempMail.GetMessagesAsync(token);
                     if (messages.Count > 0)
                     {
-                        var body = await tempMail.GetMessageContentAsync(token, messages[0].Id);
+                        // Используем оптимизированный метод получения текста (без лишнего запроса)
+                        var body = !string.IsNullOrEmpty(messages[0].Text) ? messages[0].Text : messages[0].Html;
                         var cleaned = body.Replace("\n", " ").Replace("\r", " ").Replace("\t", " ");
                         var matches = Regex.Matches(cleaned, @"\b(\d{6})\b");
                         foreach (Match m in matches)
@@ -820,17 +820,16 @@ namespace VelvetVpnAutomator
         }
     }
 
-    // ================= DUSTMAIL API CLIENT =================
+    // ================= DUSTMAIL API CLIENT (ИСПРАВЛЕННЫЙ) =================
     public class DustMailClient
     {
         private readonly HttpClient _http;
-        private const string BaseUrl = "https://api.dustmail.net/v1";
+        private const string BaseUrl = "https://dustmail.net/api/v1"; // Правильный URL
 
         public DustMailClient()
         {
             _http = new HttpClient();
             
-            // Берем ключ из переменных окружения (для Railway)
             string apiKey = Environment.GetEnvironmentVariable("DUSTMAIL_API_KEY") 
                 ?? throw new InvalidOperationException("Переменная DUSTMAIL_API_KEY не задана");
                 
@@ -851,20 +850,21 @@ namespace VelvetVpnAutomator
             var json = await response.Content.ReadAsStringAsync();
             using var doc = JsonDocument.Parse(json);
             
-            string email = doc.RootElement.TryGetProperty("email", out var e) ? e.GetString()! 
-                         : doc.RootElement.TryGetProperty("address", out var a) ? a.GetString()! 
-                         : throw new Exception("Не удалось найти email в ответе DustMail");
+            if (!doc.RootElement.TryGetProperty("data", out var data))
+                throw new Exception("В ответе DustMail отсутствует поле 'data'");
 
-            string token = doc.RootElement.TryGetProperty("id", out var i) ? i.GetString()! 
-                         : doc.RootElement.TryGetProperty("token", out var t) ? t.GetString()! 
-                         : throw new Exception("Не удалось найти id/token в ответе DustMail");
+            string email = data.GetProperty("email").GetString() 
+                ?? throw new Exception("Не удалось найти email в ответе DustMail");
+            
+            string token = data.GetProperty("id").GetString() 
+                ?? throw new Exception("Не удалось найти id в ответе DustMail");
 
             return (email, token);
         }
 
         public async Task<List<TempMailMessage>> GetMessagesAsync(string token)
         {
-            var response = await _http.GetAsync($"{BaseUrl}/inbox/{token}/messages");
+            var response = await _http.GetAsync($"{BaseUrl}/inbox/{token}");
             if (!response.IsSuccessStatusCode) return new List<TempMailMessage>();
 
             var json = await response.Content.ReadAsStringAsync();
@@ -872,20 +872,20 @@ namespace VelvetVpnAutomator
             
             var messages = new List<TempMailMessage>();
             
-            JsonElement array;
-            if (doc.RootElement.ValueKind == JsonValueKind.Array)
-                array = doc.RootElement;
-            else if (doc.RootElement.TryGetProperty("messages", out var mArr))
-                array = mArr;
-            else
+            if (!doc.RootElement.TryGetProperty("data", out var data))
                 return messages;
 
-            foreach (var m in array.EnumerateArray())
+            if (!data.TryGetProperty("emails", out var emailsArray))
+                return messages;
+
+            foreach (var m in emailsArray.EnumerateArray())
             {
                 messages.Add(new TempMailMessage
                 {
                     Id = m.TryGetProperty("id", out var id) ? id.GetString() ?? "" : "",
-                    From = m.TryGetProperty("from", out var f) ? f.GetString() ?? "" : ""
+                    From = m.TryGetProperty("from", out var f) ? f.GetString() ?? "" : "",
+                    Text = m.TryGetProperty("text", out var t) ? t.GetString() ?? "" : "",
+                    Html = m.TryGetProperty("html", out var h) ? h.GetString() ?? "" : ""
                 });
             }
             return messages;
@@ -893,15 +893,13 @@ namespace VelvetVpnAutomator
 
         public async Task<string> GetMessageContentAsync(string token, string messageId)
         {
-            var response = await _http.GetAsync($"{BaseUrl}/inbox/{token}/messages/{messageId}");
-            if (!response.IsSuccessStatusCode) return "";
-
-            var json = await response.Content.ReadAsStringAsync();
-            using var doc = JsonDocument.Parse(json);
-            
-            return doc.RootElement.TryGetProperty("text", out var t) ? t.GetString() ?? "" :
-                   doc.RootElement.TryGetProperty("html", out var h) ? h.GetString() ?? "" :
-                   doc.RootElement.TryGetProperty("body", out var b) ? b.GetString() ?? "" : "";
+            var messages = await GetMessagesAsync(token);
+            var msg = messages.FirstOrDefault(m => m.Id == messageId);
+            if (msg != null)
+            {
+                return !string.IsNullOrEmpty(msg.Text) ? msg.Text : msg.Html;
+            }
+            return "";
         }
     }
 
@@ -909,5 +907,7 @@ namespace VelvetVpnAutomator
     {
         public string Id { get; set; } = "";
         public string From { get; set; } = "";
+        public string Text { get; set; } = "";
+        public string Html { get; set; } = "";
     }
 }
