@@ -168,6 +168,10 @@ namespace VelvetVpnAutomator
             var tempMail = new TempmailAiClient();
             var emailTask = tempMail.CreateInboxAsync();
 
+            // id и токен текущего ящика — чтобы удалить его после (лимит 5 активных ящиков на IP)
+            string? createdToken = null;
+            string? createdId = null;
+
             var options = new ChromeOptions();
             options.AddArgument("--headless=new");
             options.AddArgument("--no-sandbox");
@@ -209,7 +213,9 @@ namespace VelvetVpnAutomator
 
             try
             {
-                var (email, token) = await emailTask;
+                var (email, token, accountId) = await emailTask;
+                createdToken = token;
+                createdId = accountId;
                 Console.WriteLine($"[{chatId}] Email: {email}");
 
                 // ======== ШАГ 1. РЕГИСТРАЦИЯ ========
@@ -341,6 +347,12 @@ namespace VelvetVpnAutomator
                 
                 if (driver.Url.Contains("/lk/welcome"))
                 {
+                    // ПЕРЕД нажатием «Начать пробную подписку» — всегда проверяем капчу
+                    // (та же проверка, что и перед отправкой формы: пройти капчу или нажать «Капчи нет»)
+                    await EditStatus(bot, chatId, statusMsgId, "🖼 [7] Проверка капчи перед триалом...", ct);
+                    await SolveCaptchaIfPresent(bot, chatId, driver, ct);
+                    await EditStatus(bot, chatId, statusMsgId, "🎁 [7] Активация триала...", ct);
+
                     var trialBtn = wait.Until(d => {
                         try {
                             var el = d.FindElement(By.XPath("//span[contains(text(), 'Начать пробную подписку')]/parent::div"));
@@ -458,6 +470,10 @@ namespace VelvetVpnAutomator
                     parseMode: ParseMode.Markdown, replyMarkup: keyboard, cancellationToken: ct);
 
                 try { await bot.DeleteMessageAsync(chatId, statusMsgId, cancellationToken: ct); } catch { }
+
+                // Подписка создана — удаляем почту, чтобы не упираться в лимит активных ящиков
+                if (!string.IsNullOrEmpty(createdToken) && !string.IsNullOrEmpty(createdId))
+                    await tempMail.DeleteInboxAsync(createdToken, createdId);
             }
             catch (Exception ex)
             {
@@ -472,6 +488,11 @@ namespace VelvetVpnAutomator
                     }
                 }
                 catch { }
+
+                // При ошибке тоже удаляем почту, иначе ящик останется активным и займёт лимит
+                if (!string.IsNullOrEmpty(createdToken) && !string.IsNullOrEmpty(createdId))
+                    await tempMail.DeleteInboxAsync(createdToken, createdId);
+
                 throw;
             }
             finally
@@ -628,7 +649,7 @@ namespace VelvetVpnAutomator
             _http.DefaultRequestHeaders.Add("User-Agent", "VelvetBot/1.0");
         }
 
-        public async Task<(string email, string token)> CreateInboxAsync()
+        public async Task<(string email, string token, string accountId)> CreateInboxAsync()
         {
             var createContent = new StringContent("{}", Encoding.UTF8, "application/json");
             var createResp = await _http.PostAsync($"{BaseUrl}/accounts", createContent);
@@ -638,6 +659,7 @@ namespace VelvetVpnAutomator
             using var createDoc = JsonDocument.Parse(createJson);
             var address = createDoc.RootElement.GetProperty("address").GetString()!;
             var password = createDoc.RootElement.GetProperty("password").GetString()!;
+            var createdId = createDoc.RootElement.TryGetProperty("id", out var cid) ? cid.GetString() ?? "" : "";
 
             var tokenPayload = JsonSerializer.Serialize(new { address, password });
             var tokenContent = new StringContent(tokenPayload, Encoding.UTF8, "application/json");
@@ -648,7 +670,28 @@ namespace VelvetVpnAutomator
             using var tokenDoc = JsonDocument.Parse(tokenJson);
             var token = tokenDoc.RootElement.GetProperty("token").GetString()!;
 
-            return (address, token);
+            // id ящика нужен для DELETE /accounts/{id} (удаление после использования)
+            var accountId = tokenDoc.RootElement.TryGetProperty("id", out var tid) ? tid.GetString() ?? "" : "";
+            if (string.IsNullOrEmpty(accountId)) accountId = createdId;
+
+            return (address, token, accountId);
+        }
+
+        // Удаляет ящик сразу: DELETE /accounts/{id} + Authorization: Bearer tm_box_...
+        public async Task DeleteInboxAsync(string token, string accountId)
+        {
+            if (string.IsNullOrEmpty(token) || string.IsNullOrEmpty(accountId)) return;
+            try
+            {
+                var request = new HttpRequestMessage(HttpMethod.Delete, $"{BaseUrl}/accounts/{accountId}");
+                request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
+                var resp = await _http.SendAsync(request);
+                if (resp.IsSuccessStatusCode || resp.StatusCode == System.Net.HttpStatusCode.NotFound)
+                    Console.WriteLine("🗑 Ящик почты удалён");
+                else
+                    Console.WriteLine($"⚠️ Не удалось удалить ящик: {resp.StatusCode}");
+            }
+            catch (Exception ex) { Console.WriteLine($"⚠️ Не удалось удалить ящик: {ex.Message}"); }
         }
 
         public async Task<List<TempMailMessage>> GetMessagesAsync(string token)
